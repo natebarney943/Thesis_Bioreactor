@@ -1,0 +1,165 @@
+// == Wiring Diagram ==
+// == pH Sensor wiring ==
+// VCC → 5 V
+// GND → GND
+// TX → Arduino pin 19 (RX1)
+// RX → Arduino pin 18 (TX1)
+// == HX711 Pressure Sensor wiring ==
+// DAT → Arduino pin 10
+// CLK → Arduino pin 11
+// GND → GND
+// VCC+VDD → 3.3 V  
+// == Stepper Motor wiring ==
+// STEP → Arduino pin 2
+// DIR  → Arduino pin 3
+// MS1  → Arduino pin 4
+// MS2  → Arduino pin 5
+// MS3  → Arduino pin 6
+// EN   → Arduino pin 7
+
+#include "HX711.h"
+
+// Stepper motor pin declarations
+#define stp 2
+#define dir 3
+//#define MS1 4
+//#define MS2 5
+//#define MS3 6
+#define EN 7
+
+// HX711 pressure sensor setup
+HX711 pressureSensor;
+const float excitationVoltage = 3.3;
+const float sensitivity = 0.26;    // Sensor sensitivity in mV/psi per Volt excitation (datasheet = 0.2584)
+float offset = 0.0;
+
+// Declare motor control variables
+char user_input;
+int x;
+int y;
+int state;
+bool stopMotion = false;
+bool continuousMove = false;
+bool direction = HIGH;
+float bpm = 30;   // initial default bpm
+int speed = 100;   // microseconds for 1 motor step
+float speed_mm_s = 0.0;
+int steps_in_mm = 1600;   // number of steps per mm
+int steps_to_move = steps_in_mm / 4; // default 0.25 mm pulse
+
+// Timer variables for pressure reading
+unsigned long previousMillis = 0;
+const long pressinterval = 50; // 0.05 second sampling interval
+
+void setup() {
+  // Stepper motor setup
+  pinMode(stp, OUTPUT);
+  pinMode(dir, OUTPUT);
+//  pinMode(MS1, OUTPUT);
+//  pinMode(MS2, OUTPUT);
+//  pinMode(MS3, OUTPUT);
+  pinMode(EN, OUTPUT);
+  resetBEDPins();
+  Serial.begin(9600);
+
+  // Pressure sensor setup
+  initializePressureSensor();
+}
+
+void loop() {
+  // Periodic sensor readings
+  checkAndReadPressure();  // reads and prints pressure every interval
+
+  // Handle serial commands for motor and calibration
+  if (Serial.available()) {
+    user_input = Serial.read();
+    Serial.print("Received command: ");
+    Serial.println(user_input);
+    digitalWrite(EN, LOW);
+    switch (user_input) {
+      case 'C': pulseStep(); break;
+      case 'F': continuousMove = true; digitalWrite(dir, HIGH); break;
+      case 'B': continuousMove = true; digitalWrite(dir, LOW); break;
+      case 'S': stopMotion = true; continuousMove = false; break;
+      case 'D': pulseDistance(Serial.parseFloat()); break;
+      case 'H': bpmStep(Serial.parseFloat()); break;
+    }
+  }
+
+  // Handle continuous motion
+  if (continuousMove) stepMotor();
+  if (stopMotion) {
+    digitalWrite(EN, HIGH);
+    stopMotion = false;
+  }
+}
+
+// === Pressure Sensor Functions ===
+
+void initializePressureSensor() {
+  pressureSensor.begin(A0, A1);
+  pressureSensor.set_gain(128);
+  delay(500);
+  //Serial.println("Set pressure to 0 and push Start");
+  //while (Serial.available() == 0);
+  //Serial.read();
+  pressureSensor.tare(20);
+  offset = (float)pressureSensor.get_offset();
+  Serial.println("Sensor initialized");
+}
+
+void checkAndReadPressure() {
+  unsigned long currentMillis = millis();
+  if (currentMillis - previousMillis >= pressinterval) {
+    previousMillis = currentMillis;
+    readPressure();
+  }
+}
+
+void readPressure() {
+  if (pressureSensor.is_ready()) {
+    long rawData = pressureSensor.read() - offset;
+    float voltage = (rawData * excitationVoltage) / (16777216.0 * 128);
+    float pressurePsi = (voltage * 1000) / (sensitivity * excitationVoltage);
+    float pressuremmHg = pressurePsi * 51.7149;
+    Serial.print("Pressure: ");
+    Serial.println(pressuremmHg);
+  }
+}
+
+// === Stepper Motor Functions ===
+
+void resetBEDPins() {
+  digitalWrite(stp, LOW);
+  digitalWrite(dir, LOW);
+//  digitalWrite(MS1, HIGH);
+//  digitalWrite(MS2, HIGH);
+//  digitalWrite(MS3, LOW);
+  digitalWrite(EN, HIGH);
+
+  // MS1|MS2|MS3|Microstep Resolution|Excitation Mode   |Steps to move 1mm
+  //  L | L | L |Full Step           |2 Phase           |200 steps
+  //  H | L | L |Half Step           |1-2 Phase         |400 steps
+  //  L | H | L |Quarter Step        |W1-2 Phase        |800 steps
+  //  H | H | L |Eighth Step         |2W1-2 Phase       |1600 steps
+  //  H | H | H |Sixteenth Step      |4W1-2 Phase       |3200 steps
+}
+
+void pulseStep() {
+  direction = HIGH;
+  stopMotion = false;
+  while (!stopMotion) {
+    digitalWrite(dir, direction);
+    for (x = 0; x < steps_to_move; x++) {
+      stepMotor();
+      if (Serial.available()) {
+        char checkInput = Serial.read();
+        if (checkInput == 'S') { stopMotion = true; return; }
+        else if (checkInput == 'D') { float distance = Serial.parseFloat(); pulseDistance(distance); }
+        else if (checkInput == 'H') { float newBpm = Serial.parseFloat(); bpmStep(newBpm); }
+      }
+      checkAndReadPressure();
+    }
+    direction = (direction == HIGH) ? LOW : HIGH;
+  }
+}
