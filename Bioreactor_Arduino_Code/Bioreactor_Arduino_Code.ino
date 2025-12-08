@@ -9,7 +9,7 @@
 // CLK → Arduino pin A1
 // GND → GND
 // VCC+VDD → 3.3 V  
-// ======= HX711 Pressure Sensor 1 wiring =======
+// ======= HX711 Pressure Sensor 2 wiring =======
 // DAT → Arduino pin A3
 // CLK → Arduino pin A4
 // GND → GND
@@ -26,7 +26,7 @@
 // Pin 4 (GND)          →	  Arduino GND         (Ground
 // Pin 5 (SCL)          →	  Arduino pin 21      (I²C clock)
 // Pin 6 (N/A)          →	  Not connected       (Nonfunctional)
-// ======= Flow Sensor 1 wiring =======
+// ======= Flow Sensor 2 wiring =======
 // SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
 // Pin 1 (IRQn)         →	  Arduino pin 13      (Optional interrupt / address-change pin)
 // Pin 2 (SDA)          →	  Arduino pin SDA     (I²C data (bidirectional)
