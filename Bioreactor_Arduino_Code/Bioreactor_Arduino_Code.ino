@@ -397,14 +397,14 @@ void readFlow() {
     if (error1 == NO_ERROR) {
         Serial.print("Flow1: ");
         Serial.println(flow1Value, 3);
-        Serial.print("Temp1: ");
+        Serial.print("Temperature1: ");
         Serial.println(temp1);
     }
 
     if (error2 == NO_ERROR) {
         Serial.print("Flow2: ");
         Serial.println(flow2Value, 3);
-        // Serial.print("Temp2: ");
+        // Serial.print("Temperature2: ");
         // Serial.println(temp2);
     }
 }
