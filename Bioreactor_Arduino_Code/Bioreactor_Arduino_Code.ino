@@ -15,15 +15,15 @@
 // GND → GND
 // VCC+VDD → 3.3 V  
 // ===== Stepper Motor wiring ======
-// STEP → Arduino pin 2
-// DIR  → Arduino pin 3
-// EN   → Arduino pin 4
+// STEP → Arduino pin 49
+// DIR  → Arduino pin 51
+// EN   → Arduino pin 53
 // ======= Flow Sensor 1 wiring =======
 // SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
 // Pin 1 (IRQn)         →	  Arduino pin 19      (Optional interrupt / address-change pin)
 // Pin 2 (SDA)          →	  Arduino pin 20      (I²C data (bidirectional)
 // Pin 3 (VDD	Supply)   →	  Arduino 3.3 V       (VDD	Supply)
-// Pin 4 (GND)          →	  Arduino GND         (Ground
+// Pin 4 (GND)          →	  Arduino GND         (Ground)
 // Pin 5 (SCL)          →	  Arduino pin 21      (I²C clock)
 // Pin 6 (N/A)          →	  Not connected       (Nonfunctional)
 // ======= Flow Sensor 2 wiring =======
@@ -31,7 +31,7 @@
 // Pin 1 (IRQn)         →	  Arduino pin 13      (Optional interrupt / address-change pin)
 // Pin 2 (SDA)          →	  Arduino pin SDA     (I²C data (bidirectional)
 // Pin 3 (VDD	Supply)   →	  Arduino 3.3 V       (VDD	Supply)
-// Pin 4 (GND)          →	  Arduino GND         (Ground
+// Pin 4 (GND)          →	  Arduino GND         (Ground)
 // Pin 5 (SCL)          →	  Arduino pin SCL     (I²C clock)
 // Pin 6 (N/A)          →	  Not connected       (Nonfunctional)
 // ---------------------------------------------------------------------------
@@ -64,7 +64,6 @@ const unsigned long flowInterval = 100;   // default = 100 ms
 unsigned long experimentStart;
 bool sensorStreaming = true;
 const float flowSensitivity = 50.3; // calculated sensitivity for flow sensor from scale calibration
-const float INV_FLOW_SCALE_0600F = 0.1f; // 10 µL/min per LSB
 
 unsigned long now = 0;
 unsigned long elapsed = 0;
@@ -77,9 +76,9 @@ float flow = 0.0;
 
 // ========================= Stepper Motor Setup =========================
 // Stepper motor pin declarations
-#define stp 2
-#define dir 3
-#define EN 4
+#define stp 49
+#define dir 51
+#define EN 53
 
 // Declare motor control variables
 char user_input;
@@ -117,7 +116,6 @@ const long pressinterval = 100; // 0.1 second sampling interval
 //const long pHinterval = 1000; // 1 second sampling interval
 
 // ---------------------------------------------------------------------------
-
 
 
 // ========================= SETUP =========================
@@ -176,6 +174,7 @@ void loop() {
 
 // ---------------------------------------------------------------------------
 
+// ============================= FUNCTIONS =============================
 
 
 // ===================== Pressure Sensor Functions =====================
@@ -211,6 +210,7 @@ void readPressure() {
     float pressuremmHg = pressurePsi * 51.7149;
     Serial.print("Pressure1:");
     Serial.println(pressuremmHg);
+  }
   if (pressureSensor2.is_ready()) {
     long rawData2 = pressureSensor2.read() - offset2;
     float voltage2 = (rawData2 * excitationVoltage) / (16777216.0 * 128);
@@ -312,7 +312,7 @@ int16_t changeFlowSensorAddress(TwoWire& wire, uint8_t newI2cAddress, uint8_t se
     delayMicroseconds(500);
     digitalWrite(sensorIrqPin, LOW);
 
-    pinMode(sensorIrqPin, INPUT_PULLDOWN);
+    pinMode(sensorIrqPin, INPUT);
     delayMicroseconds(2000);
 
     int confirmation = digitalRead(sensorIrqPin);
@@ -322,7 +322,7 @@ int16_t changeFlowSensorAddress(TwoWire& wire, uint8_t newI2cAddress, uint8_t se
     }
 
     delayMicroseconds(300);
-    pinMode(sensorIrqPin, INPUT_PULLDOWN);
+    pinMode(sensorIrqPin, INPUT);
 
     Serial.print("Sensor address changed to 0x");
     if (newI2cAddress < 0x10) Serial.print("0");
@@ -376,7 +376,7 @@ void readFlow() {
     uint16_t flags1 = 0u, flags2 = 0u;
 
     // Sensor 1
-    error1 = flow1.readMeasurementData(INV_FLOW_SCALE_0600F,
+    error1 = flow1.readMeasurementData(INV_FLOW_SCALE_FACTORS_SLF3S_0600F,
                                        flow1Value, temp1, flags1);
     if (error1 != NO_ERROR) {
         Serial.print("Error reading sensor 1: ");
@@ -385,7 +385,7 @@ void readFlow() {
     }
 
     // Sensor 2
-    error2 = flow2.readMeasurementData(INV_FLOW_SCALE_0600F,
+    error2 = flow2.readMeasurementData(INV_FLOW_SCALE_FACTORS_SLF3S_0600F,
                                        flow2Value, temp2, flags2);
     if (error2 != NO_ERROR) {
         Serial.print("Error reading sensor 2: ");
@@ -557,3 +557,9 @@ void flowTiming() {
 //       } 
 //     }
 // }
+
+
+
+
+
+
