@@ -404,8 +404,8 @@ void readFlow() {
     if (error2 == NO_ERROR) {
         Serial.print("Flow2: ");
         Serial.println(flow2Value, 3);
-        Serial.print("Temp2: ");
-        Serial.println(temp2);
+        // Serial.print("Temp2: ");
+        // Serial.println(temp2);
     }
 }
 
