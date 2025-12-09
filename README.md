@@ -1,21 +1,16 @@
-# Thesis Bioreactor — Tkinter Package (Latest)
+# Bioreactor App v7a
 
-**Key features**
-- Serial worker thread parses `Pressure:` and `pH:` lines from Arduino
-- Port selectors with Refresh; separate Arduino and Pump connections
-- Readouts: Pump speed (steps/s), Pressure (mmHg), pH
-- Plots: Pressure & pH; 60 s rolling window (constant memory)
-- Stepper controls: Pulse; Forward/Backward press-and-hold; Stop
-- Distance & BPM entries submit on Enter
-- Pump controls: Direction toggle (CW/CCW), Start, Stop, RPM entry (Enter)
-  - RPM clamped to [0, 150], converted to steps/s with factor 3200/60
-  - Commands end with CR: Start `X81C+`, Reverse `X81C-`, Stop `X81!`, Speed `X81E<steps>`
-- **Recording toggle**: Start/Stop Recording (append-only CSV)
-  - Columns: `timestamp_iso, pressure_mmHg, pH`
-  - One row per incoming event; pressure and pH recorded independently
+- Two pressures (Pressure1/2), two flows (Flow1/2), one temperature (Temperature1) live readout.
+- 2×2 plots (P1, P2, F1, F2) in the same area as before.
+- **Flows-only** smoothing toggle (5-point moving average) for plots and live readouts; all other channels remain raw.
+- Recording: grouped by timestamp with **millisecond bucketing** (default 100 ms) so multiple samples per second are preserved while aligning channels that arrive within the same time window.
 
-**Run**
+## CSV schema
+`timestamp_iso,pressure1_mmHg,pressure2_mmHg,flow1_uL_min,flow2_uL_min,tempC`
+
+## Expected serial prefixes (case-insensitive)
+`Pressure1:`, `Pressure2:`, `Flow1:`, `Flow2:`, `Temperature1:`
+
+## Run
 ```bash
-pip install matplotlib pyserial
 python run.py
-```
