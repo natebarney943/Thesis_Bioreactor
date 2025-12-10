@@ -18,6 +18,7 @@
 // STEP → Arduino pin 49
 // DIR  → Arduino pin 51
 // EN   → Arduino pin 53
+// GND → GND
 // ======= Flow Sensor 1 wiring =======
 // SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
 // Pin 1 (IRQn)         →	  Arduino pin 19      (Optional interrupt / address-change pin)
@@ -37,37 +38,20 @@
 // ---------------------------------------------------------------------------
 
 
+
+
 // ========================= FLow Sensor Setup =========================
-#include <Arduino.h>
-#include <Wire.h>
-#include <SensirionI2cSf06Lf.h>
-
-#define IRQN_PIN_SENSOR_1 19      // IRQn pin for sensor 1
-#define IRQN_PIN_SENSOR_2 13      // IRQn pin for sensor 2
-
-// I2C Address changes for 2 flow sensors
-#define FLOW1_I2C_ADDR   0x0A
-#define FLOW2_I2C_ADDR   0x0B
-
-#define DEFAULT_SLF3X_ADDR 0x08   // default flow sensor I2C address
-
-SensirionI2cSf06Lf flow1;
-SensirionI2cSf06Lf flow2;
-
-static int16_t error1 = NO_ERROR;
-static int16_t error2 = NO_ERROR;
-static char errorMessage1[64];
-static char errorMessage2[64];
+#include "sensirion-lf.h"   // flow sensor library (SLF3X)
+#define MULTIPLEX_ADDR 0x70   // address for multiplexer
 
 unsigned long lastFlowRead = 0;
 const unsigned long flowInterval = 100;   // default = 100 ms
-unsigned long experimentStart;
-bool sensorStreaming = true;
 const float flowSensitivity = 50.3; // calculated sensitivity for flow sensor from scale calibration
 
+
 unsigned long now = 0;
-unsigned long elapsed = 0;
 float flow = 0.0;
+
 
 // const int FILTER_WINDOW_SIZE = 5;
 // float flowBuffer[FILTER_WINDOW_SIZE] = {0};
@@ -96,13 +80,10 @@ int steps_to_move = steps_in_mm / 4; // default 0.25 mm pulse
 
 // ========================= Pressure Sensor Setup =========================
 #include "HX711.h"
-HX711 pressureSensor1;
-HX711 pressureSensor2;
+HX711 pressureSensor;
 const float excitationVoltage = 3.3;
-const float pressureSensitivity1 = 0.197;    
-const float pressureSensitivity2 = 0.197;    // Sensor sensitivity in mV/psi per Volt excitation (datasheet = 0.2584)
-float offset1 = 0.0;
-float offset2 = 0.0;
+const float sensitivity = 0.197;    // Sensor sensitivity in mV/psi per Volt excitation (datasheet = 0.2584)
+float offset = 0.0;
 
 // Timer variables for pressure reading
 unsigned long previousMillis = 0;
@@ -118,6 +99,7 @@ const long pressinterval = 100; // 0.1 second sampling interval
 // ---------------------------------------------------------------------------
 
 
+
 // ========================= SETUP =========================
 void setup() {
   // Stepper motor setup
@@ -130,7 +112,6 @@ void setup() {
   initializePressureSensor(); // Pressure sensor setup
 
   initializeFlowSensors(); // initialize flow sensors
-  experimentStart = millis();
 
   // initPHSensor(); // pH sensor initialization
 }
@@ -174,24 +155,19 @@ void loop() {
 
 // ---------------------------------------------------------------------------
 
-// ============================= FUNCTIONS =============================
 
 
 // ===================== Pressure Sensor Functions =====================
 
 void initializePressureSensor() {
-  pressureSensor1.begin(A0, A1);
-  pressureSensor1.set_gain(128);
-  pressureSensor2.begin(A3, A4);
-  pressureSensor2.set_gain(128);
+  pressureSensor.begin(A0, A1);
+  pressureSensor.set_gain(128);
   delay(500);
   Serial.println("Set pressure to 0 and push 'Pulse'");
   while (Serial.available() == 0);
   Serial.read();
-  pressureSensor1.tare(20);
-  offset1 = (float)pressureSensor1.get_offset();
-  pressureSensor2.tare(20);
-  offset2 = (float)pressureSensor2.get_offset();
+  pressureSensor.tare(20);
+  offset = (float)pressureSensor.get_offset();
 }
 
 void pressureTiming() {
@@ -203,21 +179,13 @@ void pressureTiming() {
 }
 
 void readPressure() {
-  if (pressureSensor1.is_ready()) {
-    long rawData = pressureSensor1.read() - offset1;
+  if (pressureSensor.is_ready()) {
+    long rawData = pressureSensor.read() - offset;
     float voltage = (rawData * excitationVoltage) / (16777216.0 * 128);
-    float pressurePsi = (voltage * 1000) / (pressureSensitivity1 * excitationVoltage);
+    float pressurePsi = (voltage * 1000) / (sensitivity * excitationVoltage);
     float pressuremmHg = pressurePsi * 51.7149;
-    Serial.print("Pressure1:");
+    Serial.print("Pressure:");
     Serial.println(pressuremmHg);
-  }
-  if (pressureSensor2.is_ready()) {
-    long rawData2 = pressureSensor2.read() - offset2;
-    float voltage2 = (rawData2 * excitationVoltage) / (16777216.0 * 128);
-    float pressurePsi2 = (voltage2 * 1000) / (pressureSensitivity2 * excitationVoltage);
-    float pressuremmHg2 = pressurePsi2 * 51.7149;
-    Serial.print("Pressure2:");
-    Serial.println(pressuremmHg2);
   }
 }
 
@@ -277,136 +245,99 @@ void bpmStep(float bpm) {
 
 // ===================== Flow Sensor Functions =====================
 
-void sf06SoftReset() {
-    Wire.beginTransmission(0x00);  // General call
-    Wire.write(0x06);              // Soft reset command
-    Wire.endTransmission();
+void I2CSelect(uint8_t channel) {
+  if (channel > 7) return;      // limited channels
+
+  Wire.beginTransmission(MULTIPLEX_ADDR);
+  Wire.write(1 << channel);     // B0..B7 are CH0..CH7
+  Wire.endTransmission();
 }
 
-int16_t changeFlowSensorAddress(TwoWire& wire, uint8_t newI2cAddress, uint8_t sensorIrqPin) {
-    uint8_t communication_buffer[5] = {0};
-    uint8_t* buffer_ptr = communication_buffer;
-
-    int16_t localError = NO_ERROR;
-
-    SensirionI2CTxFrame txFrame =
-        SensirionI2CTxFrame::createWithUInt16Command(
-            0x3661, buffer_ptr, sizeof(communication_buffer));
-
-    txFrame.addUInt16(newI2cAddress);
-
-    localError = SensirionI2CCommunication::sendFrame(
-        DEFAULT_SLF3X_ADDR, txFrame, wire);
-
-    if (localError != NO_ERROR) {
-        char msg[64];
-        Serial.println("Error sending address change command");
-        errorToString(localError, msg, sizeof(msg));
-        Serial.println(msg);
-        // Address change may still succeed despite this error.
-    }
-
-    // IRQn confirm pulse
-    pinMode(sensorIrqPin, OUTPUT);
-    digitalWrite(sensorIrqPin, HIGH);
-    delayMicroseconds(500);
-    digitalWrite(sensorIrqPin, LOW);
-
-    pinMode(sensorIrqPin, INPUT);
-    delayMicroseconds(2000);
-
-    int confirmation = digitalRead(sensorIrqPin);
-    if (confirmation != HIGH) {
-        Serial.println("Did not see confirmation pulse on IRQ pin");
-        return -1;
-    }
-
-    delayMicroseconds(300);
-    pinMode(sensorIrqPin, INPUT);
-
-    Serial.print("Sensor address changed to 0x");
-    if (newI2cAddress < 0x10) Serial.print("0");
-    Serial.println(newI2cAddress, HEX);
-
-    return NO_ERROR;
+void resetI2C() {
+  Wire.beginTransmission(MULTIPLEX_ADDR);
+  Wire.write(0x00);             // all channels off to start
+  Wire.endTransmission();
 }
 
-void initializeFlowSensors() {
-    Wire.begin();
-
-    sf06SoftReset();
-    delay(25);
-
-    // Use local error here so error1/error2 are only for measurement / start
-    int16_t addrErr;
-
-    addrErr = changeFlowSensorAddress(Wire, FLOW1_I2C_ADDR, IRQN_PIN_SENSOR_1);
-    if (addrErr != NO_ERROR) {
-        Serial.println("Address change for sensor 1 failed");
+void initializeFlowSensors(){
+  resetI2C();
+  int activeChannels = 0;
+  for (uint8_t ch = 0; ch < 8; ++ch){
+    I2CSelect(ch);
+    if (SLF3X.init() != 0) {
+      for (int i = 0; i < 2; ++i) {
+      Serial.print("No flow sensor detected on channel ");
+      Serial.println(ch);
+      delay(1000);
+      }
+    } else {
+      Serial.print("Flow sensor ");
+      Serial.print(ch);
+      Serial.println(" initialized...");
+      activeChannels += 1;
     }
-
-    addrErr = changeFlowSensorAddress(Wire, FLOW2_I2C_ADDR, IRQN_PIN_SENSOR_2);
-    if (addrErr != NO_ERROR) {
-        Serial.println("Address change for sensor 2 failed");
-    }
-
-    Serial.println("Initializing flow sensor 1");
-    flow1.begin(Wire, FLOW1_I2C_ADDR);
-    error1 = flow1.startH2oContinuousMeasurement();
-    if (error1 != NO_ERROR) {
-        Serial.print("Error starting continuous measurement on sensor 1: ");
-        errorToString(error1, errorMessage1, sizeof(errorMessage1));
-        Serial.println(errorMessage1);
-    }
-
-    Serial.println("Initializing flow sensor 2");
-    flow2.begin(Wire, FLOW2_I2C_ADDR);
-    error2 = flow2.startH2oContinuousMeasurement();
-    if (error2 != NO_ERROR) {
-        Serial.print("Error starting continuous measurement on sensor 2: ");
-        errorToString(error2, errorMessage2, sizeof(errorMessage2));
-        Serial.println(errorMessage2);
-    }
+  }
 }
 
+// const int FILTER_WINDOW_SIZE = 5;
+// float flowBuffer[FILTER_WINDOW_SIZE] = {0};
+// int filterIndex = 0;
+// bool bufferFilled = false;
+
+// float median(float* arr, int size) {
+//   if (size <= 0) return 0.0;  // Safety check
+//
+//   float sorted[size];
+//   memcpy(sorted, arr, sizeof(float) * size);
+//   for (int i = 0; i < size - 1; i++) {
+//     for (int j = i + 1; j < size; j++) {
+//       if (sorted[j] < sorted[i]) {
+//         float temp = sorted[i];
+//         sorted[i] = sorted[j];
+//         sorted[j] = temp;
+//       }
+//     }
+//   }
+//
+//   if (size % 2 == 0)
+//     return (sorted[size / 2 - 1] + sorted[size / 2]) / 2.0;
+//   else
+//     return sorted[size / 2];
+// }
+//
+// float movingAverage(float* arr, int size) {
+//   if (size <= 0) return 0.0;  // Safety check
+//
+//   float sum = 0.0;
+//   for (int i = 0; i < size; i++) {
+//     sum += arr[i];
+//   }
+//   return sum / size;
+// }
 
 void readFlow() {
-    float flow1Value = 0.0f, flow2Value = 0.0f;
-    float temp1 = 0.0f, temp2 = 0.0f;
-    uint16_t flags1 = 0u, flags2 = 0u;
+  for (int i = 0; i < activeChannels; i++) {
 
-    // Sensor 1
-    error1 = flow1.readMeasurementData(INV_FLOW_SCALE_FACTORS_SLF3S_0600F,
-                                       flow1Value, temp1, flags1);
-    if (error1 != NO_ERROR) {
-        Serial.print("Error reading sensor 1: ");
-        errorToString(error1, errorMessage1, sizeof(errorMessage1));
-        Serial.println(errorMessage1);
-    }
+    if (SLF3X.readSample() == 0) {
+      flow = SLF3X.getFlow();
+      // rawFlow = SLF3X.getFlow();
+      // flowBuffer[filterIndex] = rawFlow;
+    } 
+    // else {
+    //   flowBuffer[filterIndex] = flowBuffer[(filterIndex - 1 + FILTER_WINDOW_SIZE) % FILTER_WINDOW_SIZE];
+    // }
 
-    // Sensor 2
-    error2 = flow2.readMeasurementData(INV_FLOW_SCALE_FACTORS_SLF3S_0600F,
-                                       flow2Value, temp2, flags2);
-    if (error2 != NO_ERROR) {
-        Serial.print("Error reading sensor 2: ");
-        errorToString(error2, errorMessage2, sizeof(errorMessage2));
-        Serial.println(errorMessage2);
-    }
+    // int validSize = (bufferFilled || filterIndex > 0) ? (bufferFilled ? FILTER_WINDOW_SIZE : filterIndex) : 1;
+    // float medianFlowBuffer[FILTER_WINDOW_SIZE];
+    // memcpy(medianFlowBuffer, flowBuffer, sizeof(float) * validSize);
+    // float medianFlow = median(medianFlowBuffer, validSize);
+    // flow = movingAverage(medianFlowBuffer, validSize);
 
-    // Only print good values; can relax this if want partial prints
-    if (error1 == NO_ERROR) {
-        Serial.print("Flow1: ");
-        Serial.println(flow1Value, 3);
-        Serial.print("Temperature1: ");
-        Serial.println(temp1);
-    }
-
-    if (error2 == NO_ERROR) {
-        Serial.print("Flow2: ");
-        Serial.println(flow2Value, 3);
-        // Serial.print("Temperature2: ");
-        // Serial.println(temp2);
-    }
+    Serial.print("Flow");
+    Serial.print(i+1);
+    Serial.print(":");
+    Serial.println(flow * flowSensitivity, 3);
+  }
 }
 
 // Wrapper to run flow timing inside main loop
@@ -417,65 +348,6 @@ void flowTiming() {
     lastFlowRead = now;
   }
 }
-
-// // const int FILTER_WINDOW_SIZE = 5;
-// // float flowBuffer[FILTER_WINDOW_SIZE] = {0};
-// // int filterIndex = 0;
-// // bool bufferFilled = false;
-
-// // float median(float* arr, int size) {
-// //   if (size <= 0) return 0.0;  // Safety check
-// //
-// //   float sorted[size];
-// //   memcpy(sorted, arr, sizeof(float) * size);
-// //   for (int i = 0; i < size - 1; i++) {
-// //     for (int j = i + 1; j < size; j++) {
-// //       if (sorted[j] < sorted[i]) {
-// //         float temp = sorted[i];
-// //         sorted[i] = sorted[j];
-// //         sorted[j] = temp;
-// //       }
-// //     }
-// //   }
-// //
-// //   if (size % 2 == 0)
-// //     return (sorted[size / 2 - 1] + sorted[size / 2]) / 2.0;
-// //   else
-// //     return sorted[size / 2];
-// // }
-// //
-// // float movingAverage(float* arr, int size) {
-// //   if (size <= 0) return 0.0;  // Safety check
-// //
-// //   float sum = 0.0;
-// //   for (int i = 0; i < size; i++) {
-// //     sum += arr[i];
-// //   }
-// //   return sum / size;
-// // }
-
-// void readFlow() {
-//   elapsed = now - experimentStart;
-
-//   if (SLF3X.readSample() == 0) {
-//     flow = SLF3X.getFlow();
-//     // rawFlow = SLF3X.getFlow();
-//     // flowBuffer[filterIndex] = rawFlow;
-//   } 
-//   // else {
-//   //   flowBuffer[filterIndex] = flowBuffer[(filterIndex - 1 + FILTER_WINDOW_SIZE) % FILTER_WINDOW_SIZE];
-//   // }
-
-//   // int validSize = (bufferFilled || filterIndex > 0) ? (bufferFilled ? FILTER_WINDOW_SIZE : filterIndex) : 1;
-//   // float medianFlowBuffer[FILTER_WINDOW_SIZE];
-//   // memcpy(medianFlowBuffer, flowBuffer, sizeof(float) * validSize);
-//   // float medianFlow = median(medianFlowBuffer, validSize);
-//   // flow = movingAverage(medianFlowBuffer, validSize);
-
-//   Serial.print("Flow:");
-//   Serial.println(flow * flowSensitivity, 3);
-// }
-
 
 // ===================== pH Sensor Functions =====================
 
@@ -557,9 +429,3 @@ void flowTiming() {
 //       } 
 //     }
 // }
-
-
-
-
-
-
