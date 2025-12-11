@@ -1,63 +1,75 @@
 from __future__ import annotations
+import csv, os, queue, threading, time
+from typing import Optional, Dict, Any
 
-import csv
-import os
-import queue
-import threading
-from typing import Optional, Iterable
+HEADER = ("timestamp_iso","pressure1_mmHg","pressure2_mmHg","flow1_uL_min","flow2_uL_min","tempC")
 
 class RecordingWriter(threading.Thread):
-    """Append-only CSV writer consuming rows from a queue without blocking the GUI."""
-    HEADER: Iterable[str] = ("timestamp_iso", "pressure_mmHg", "flow_uL_min")
-
-    def __init__(self, filepath: str, q: "queue.Queue[list[str]]", stop_evt: threading.Event, idle_timeout_s: float = 0.5) -> None:
+    """Consumes dict messages and writes grouped rows by timestamp (ms-bucketed)."""
+    def __init__(self, filepath: str, q: "queue.Queue[dict]", stop_evt: threading.Event, idle_timeout_s: float = 0.5)->None:
         super().__init__(daemon=True, name="RecordingWriter")
         self.filepath = filepath
         self.q = q
         self.stop_evt = stop_evt
         self.idle_timeout_s = idle_timeout_s
-        self._f: Optional[object] = None
-        self._writer: Optional[csv.writer] = None
-
-    def run(self) -> None:
-        try:
-            self._open()
-            self._loop()
-        finally:
-            self._close()
-
-    def _open(self) -> None:
-        is_new = not os.path.exists(self.filepath)
-        self._f = open(self.filepath, "a", newline="", encoding="utf-8")
-        self._writer = csv.writer(self._f)
-        if is_new or os.path.getsize(self.filepath) == 0:
-            self._writer.writerow(self.HEADER)
-            self._f.flush()
-
-    def _loop(self) -> None:
-        import time
-        assert self._f is not None and self._writer is not None
-        while not self.stop_evt.is_set():
-            wrote_any = False
-            try:
-                row = self.q.get(timeout=self.idle_timeout_s)
-                self._writer.writerow(row); wrote_any = True
-                while True:
-                    try:
-                        row = self.q.get_nowait()
-                        self._writer.writerow(row); wrote_any = True
-                    except queue.Empty:
-                        break
-            except queue.Empty:
-                pass
-            if wrote_any or self.idle_timeout_s > 0:
-                self._f.flush()
-
-    def _close(self) -> None:
-        try:
-            if self._f:
-                self._f.flush(); self._f.close()
-        except Exception:
-            pass
-        self._f = None
+        self._fh = None
         self._writer = None
+        self._current_ts: Optional[str] = None
+        self._row_accum: Dict[str, Any] = {}
+
+    def open(self):
+        exists = os.path.exists(self.filepath) and os.path.getsize(self.filepath) > 0
+        self._fh = open(self.filepath, "a", newline="", encoding="utf-8")
+        self._writer = csv.writer(self._fh)
+        if not exists:
+            self._writer.writerow(HEADER)
+            self._fh.flush()
+
+    def flush_row(self):
+        if not self._row_accum:
+            return
+        row = [
+            self._row_accum.get("ts",""),
+            self._row_accum.get("pressure1",""),
+            self._row_accum.get("pressure2",""),
+            self._row_accum.get("flow1",""),
+            self._row_accum.get("flow2",""),
+            self._row_accum.get("tempC",""),
+        ]
+        self._writer.writerow(row)
+        self._fh.flush()
+        self._row_accum.clear()
+        self._current_ts = None
+
+    def run(self):
+        self.open()
+        last_put = time.time()
+        try:
+            while not self.stop_evt.is_set():
+                try:
+                    msg = self.q.get(timeout=0.1)
+                    last_put = time.time()
+                    ts = msg.get("ts")
+                    if ts is None:
+                        continue
+                    if self._current_ts is None:
+                        self._current_ts = ts
+                    if ts != self._current_ts:
+                        self.flush_row()
+                        self._current_ts = ts
+                    for k in ("pressure1","pressure2","flow1","flow2","tempC"):
+                        if k in msg and msg[k] is not None:
+                            self._row_accum[k] = msg[k]
+                    self._row_accum["ts"] = ts
+                except queue.Empty:
+                    if (time.time() - last_put) > self.idle_timeout_s:
+                        self.flush_row()
+        finally:
+            try:
+                self.flush_row()
+            except Exception:
+                pass
+            try:
+                if self._fh: self._fh.close()
+            except Exception:
+                pass
