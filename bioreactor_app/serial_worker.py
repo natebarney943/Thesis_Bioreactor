@@ -31,6 +31,8 @@ class SerialWorker(threading.Thread):
                     if not line:
                         continue
                     low = line.lower()
+                    if low.startswith("temperature") and not low.startswith("temperature1:"):
+                        continue
                     handled = False
                     for key, mtype in TOKENS.items():
                         if low.startswith(key):
