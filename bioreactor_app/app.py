@@ -22,7 +22,8 @@ from .pump_driver import PumpDriver
 from .ports import list_serial_ports, load_config, save_config
 from .data_recorder import RecordingWriter
 
-BAUD_ARDUINO = 9600
+BAUD_ARDUINO = 115200
+BAUD_PUMP = 9600
 RECORD_BUCKET_MS = 100  # group events within this window into one CSV row
 
 @dataclass
@@ -215,7 +216,7 @@ class BioreactorApp(tk.Tk):
         port = self.pump_combo.get().strip()
         if not port: messagebox.showwarning("Select Port", "Please select a Pump COM port."); return
         try:
-            self.state.pump_ser = serial.Serial(port, BAUD_ARDUINO, timeout=0.05)
+            self.state.pump_ser = serial.Serial(port, BAUD_PUMP, timeout=0.05)
             self.state.pump.attach(self.state.pump_ser)
             self.var_pump_speed.set("— rpm")
             self.log(f"Connected Pump on {port}.")
