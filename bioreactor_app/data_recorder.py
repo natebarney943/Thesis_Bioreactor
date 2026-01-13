@@ -2,7 +2,12 @@ from __future__ import annotations
 import csv, os, queue, threading, time
 from typing import Optional, Dict, Any
 
-HEADER = ("timestamp_iso","pressure1_mmHg","pressure2_mmHg","flow1_uL_min","flow2_uL_min","tempC")
+HEADER = (
+    "timestamp_iso",
+    "pressure1_mmHg","pressure2_mmHg","pressure3_mmHg","pressure4_mmHg","pressure5_mmHg","pressure6_mmHg",
+    "flow1_uL_min","flow2_uL_min","flow3_uL_min","flow4_uL_min","flow5_uL_min","flow6_uL_min",
+    "tempC",
+)
 
 class RecordingWriter(threading.Thread):
     """Consumes dict messages and writes grouped rows by timestamp (ms-bucketed)."""
@@ -28,14 +33,12 @@ class RecordingWriter(threading.Thread):
     def flush_row(self):
         if not self._row_accum:
             return
-        row = [
-            self._row_accum.get("ts",""),
-            self._row_accum.get("pressure1",""),
-            self._row_accum.get("pressure2",""),
-            self._row_accum.get("flow1",""),
-            self._row_accum.get("flow2",""),
-            self._row_accum.get("tempC",""),
-        ]
+        row = [self._row_accum.get("ts","")]
+        for idx in range(1, 7):
+            row.append(self._row_accum.get(f"pressure{idx}",""))
+        for idx in range(1, 7):
+            row.append(self._row_accum.get(f"flow{idx}",""))
+        row.append(self._row_accum.get("tempC",""))
         self._writer.writerow(row)
         self._fh.flush()
         self._row_accum.clear()
@@ -57,7 +60,11 @@ class RecordingWriter(threading.Thread):
                     if ts != self._current_ts:
                         self.flush_row()
                         self._current_ts = ts
-                    for k in ("pressure1","pressure2","flow1","flow2","tempC"):
+                    for k in (
+                        "pressure1","pressure2","pressure3","pressure4","pressure5","pressure6",
+                        "flow1","flow2","flow3","flow4","flow5","flow6",
+                        "tempC",
+                    ):
                         if k in msg and msg[k] is not None:
                             self._row_accum[k] = msg[k]
                     self._row_accum["ts"] = ts
