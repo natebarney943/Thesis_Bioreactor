@@ -1,14 +1,9 @@
 import threading, time, queue
 
 TOKENS = {
-    "pressure1:": "pressure1",
-    "pressure2:": "pressure2",
-    "flow1:": "flow1",
-    "flow2:": "flow2",
+    **{f"pressure{i}:": f"pressure{i}" for i in range(1, 7)},
+    **{f"flow{i}:": f"flow{i}" for i in range(1, 7)},
     "temperature1:": "temp1",
-    "temperature2:": "temp2",
-    "pressure:": "pressure",
-    "flow:": "flow",
 }
 
 class SerialWorker(threading.Thread):

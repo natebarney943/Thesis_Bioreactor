@@ -1,4 +1,5 @@
-import os, time, queue, threading
+import time, queue, threading
+import math
 from collections import deque
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -44,14 +45,14 @@ class State:
     smooth_enabled: bool = False
     smooth_window: int = 5
 
-    pressure1_t: deque = field(default_factory=lambda: deque())
-    pressure1_v: deque = field(default_factory=lambda: deque())
-    pressure2_t: deque = field(default_factory=lambda: deque())
-    pressure2_v: deque = field(default_factory=lambda: deque())
-    flow1_t: deque = field(default_factory=lambda: deque())
-    flow1_v: deque = field(default_factory=lambda: deque())
-    flow2_t: deque = field(default_factory=lambda: deque())
-    flow2_v: deque = field(default_factory=lambda: deque())
+    pressure_t: List[deque] = field(default_factory=list)
+    pressure_v: List[deque] = field(default_factory=list)
+    flow_t: List[deque] = field(default_factory=list)
+    flow_v: List[deque] = field(default_factory=list)
+
+DEFAULT_PRESSURE_COUNT = 6
+DEFAULT_FLOW_COUNT = 6
+DEFAULT_ACTUATOR_COUNT = 3
 
 class BioreactorApp(tk.Tk):
     def __init__(self):
@@ -60,6 +61,14 @@ class BioreactorApp(tk.Tk):
         self.geometry("1180x780")
         self.state = State()
         self.cfg = load_config()
+        self.pressure_count = self._get_count("pressure_sensors", DEFAULT_PRESSURE_COUNT)
+        self.flow_count = self._get_count("flow_sensors", DEFAULT_FLOW_COUNT)
+        self.actuator_count = self._get_count("linear_actuators", DEFAULT_ACTUATOR_COUNT)
+        self.cfg.setdefault("pressure_sensors", self.pressure_count)
+        self.cfg.setdefault("flow_sensors", self.flow_count)
+        self.cfg.setdefault("linear_actuators", self.actuator_count)
+        save_config(self.cfg)
+        self._init_buffers()
 
         # Ports row
         top = ttk.Frame(self); top.pack(side=tk.TOP, fill=tk.X, padx=8, pady=6)
@@ -79,64 +88,98 @@ class BioreactorApp(tk.Tk):
         # Live readouts
         ro = ttk.Frame(self); ro.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0,6))
         self.var_pump_speed = tk.StringVar(value="— rpm")
-        self.var_p1 = tk.StringVar(value="— mmHg")
-        self.var_p2 = tk.StringVar(value="— mmHg")
-        self.var_f1 = tk.StringVar(value="— uL/min")
-        self.var_f2 = tk.StringVar(value="— uL/min")
+        self.var_pressures = [tk.StringVar(value="— mmHg") for _ in range(self.pressure_count)]
+        self.var_flows = [tk.StringVar(value="— uL/min") for _ in range(self.flow_count)]
         self.var_temp = tk.StringVar(value="— °C")
-        labels = [
-            ("Pump speed:", self.var_pump_speed),
-            ("Pressure 1:", self.var_p1),
-            ("Pressure 2:", self.var_p2),
-            ("Flow 1:", self.var_f1),
-            ("Flow 2:", self.var_f2),
-            ("Temperature:", self.var_temp),
-        ]
-        col=0
-        for text, var in labels:
-            ttk.Label(ro, text=text).grid(row=0, column=col, sticky=tk.W, padx=(0,4)); col+=1
-            ttk.Label(ro, textvariable=var).grid(row=0, column=col, sticky=tk.W, padx=(0,12)); col+=1
+        labels = [("Pump speed:", self.var_pump_speed), ("Temperature:", self.var_temp)]
+        for idx in range(max(self.flow_count, self.pressure_count)):
+            if idx < self.flow_count:
+                labels.append((f"Flow {idx+1}:", self.var_flows[idx]))
+            if idx < self.pressure_count:
+                labels.append((f"Pressure {idx+1}:", self.var_pressures[idx]))
+        pairs_per_row = 4
+        for i, (text, var) in enumerate(labels):
+            row = i // pairs_per_row
+            col = (i % pairs_per_row) * 2
+            ttk.Label(ro, text=text).grid(row=row, column=col, sticky=tk.W, padx=(0,4))
+            ttk.Label(ro, textvariable=var).grid(row=row, column=col + 1, sticky=tk.W, padx=(0,12))
 
-        # Plots (2x2)
+        # Plots (tabbed)
         mid = ttk.Frame(self); mid.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=8, pady=6)
-        fig = Figure(figsize=(7.5, 5.6), dpi=100)
-        self.ax_p1 = fig.add_subplot(221)
-        self.ax_p1.set_title("Pressure 1 (mmHg)"); self.ax_p1.set_ylabel("mmHg"); self.ax_p1.grid(True)
-        self.ax_p2 = fig.add_subplot(222)
-        self.ax_p2.set_title("Pressure 2 (mmHg)"); self.ax_p2.grid(True)
-        self.ax_f1 = fig.add_subplot(223, sharex=self.ax_p1)
-        self.ax_f1.set_title("Flow 1 (uL/min)"); self.ax_f1.set_xlabel("Time (s)"); self.ax_f1.set_ylabel("uL/min"); self.ax_f1.grid(True)
-        self.ax_f2 = fig.add_subplot(224, sharex=self.ax_p1)
-        self.ax_f2.set_title("Flow 2 (uL/min)"); self.ax_f2.set_xlabel("Time (s)"); self.ax_f2.grid(True)
-        self.fig = fig
-        self.canvas = FigureCanvasTkAgg(fig, master=mid)
-        self.canvas.get_tk_widget().pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        left = ttk.Frame(mid); left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.plot_notebook = ttk.Notebook(left)
+        self.plot_notebook.pack(fill=tk.BOTH, expand=True)
+        self.pressure_axes = [None] * self.pressure_count
+        self.flow_axes = [None] * self.flow_count
+        self.plot_canvases = []
+        self.plot_figures = []
+        tabs_needed = max(self.pressure_count, self.flow_count)
+        tabs_needed = int(math.ceil(tabs_needed / 3)) if tabs_needed > 0 else 1
+        for tab_idx in range(tabs_needed):
+            tab = ttk.Frame(self.plot_notebook)
+            start = tab_idx * 3 + 1
+            end = min(start + 2, max(self.pressure_count, self.flow_count))
+            self.plot_notebook.add(tab, text=f"Plots {start}-{end}")
+            fig = Figure(figsize=(7.5, 5.6), dpi=100)
+            axes = fig.subplots(2, 3)
+            for col in range(3):
+                p_idx = tab_idx * 3 + col
+                ax = axes[0][col]
+                if p_idx < self.pressure_count:
+                    ax.set_title(f"Pressure {p_idx+1} (mmHg)")
+                    ax.set_ylabel("mmHg")
+                    ax.grid(True)
+                    self.pressure_axes[p_idx] = ax
+                else:
+                    ax.axis("off")
+                f_idx = tab_idx * 3 + col
+                axf = axes[1][col]
+                if f_idx < self.flow_count:
+                    axf.set_title(f"Flow {f_idx+1} (uL/min)")
+                    axf.set_xlabel("Time (s)")
+                    axf.set_ylabel("uL/min")
+                    axf.grid(True)
+                    self.flow_axes[f_idx] = axf
+                else:
+                    axf.axis("off")
+            fig.tight_layout()
+            canvas = FigureCanvasTkAgg(fig, master=tab)
+            canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            self.plot_figures.append(fig)
+            self.plot_canvases.append(canvas)
 
         # Right column controls
         right = ttk.Frame(mid); right.pack(side=tk.RIGHT, fill=tk.Y, padx=6)
 
-        stepper_frame = ttk.LabelFrame(right, text="Stepper Controls (Arduino)")
+        stepper_frame = ttk.LabelFrame(right, text="Linear Actuators (Arduino)")
         stepper_frame.pack(fill=tk.X, padx=2, pady=4)
-        ttk.Button(stepper_frame, text="Pulse", command=lambda: self.send_arduino_single('C')).pack(fill=tk.X, padx=4, pady=2)
-        self.btn_forward = ttk.Button(stepper_frame, text="Forward")
-        self.btn_forward.pack(fill=tk.X, padx=4, pady=2)
-        self.btn_forward.bind('<ButtonPress-1>', lambda e: self.send_arduino_single('F'))
-        self.btn_forward.bind('<ButtonRelease-1>', lambda e: self.send_arduino_single('S'))
-        self.btn_backward = ttk.Button(stepper_frame, text="Backward")
-        self.btn_backward.pack(fill=tk.X, padx=4, pady=2)
-        self.btn_backward.bind('<ButtonPress-1>', lambda e: self.send_arduino_single('B'))
-        self.btn_backward.bind('<ButtonRelease-1>', lambda e: self.send_arduino_single('S'))
-        ttk.Button(stepper_frame, text="Stop", command=lambda: self.send_arduino_single('S')).pack(fill=tk.X, padx=4, pady=2)
+        self.actuator_notebook = ttk.Notebook(stepper_frame)
+        self.actuator_notebook.pack(fill=tk.X, padx=4, pady=4)
+        self.actuator_entries = []
+        for idx in range(self.actuator_count):
+            tab = ttk.Frame(self.actuator_notebook)
+            self.actuator_notebook.add(tab, text=f"Actuator {idx+1}")
+            ttk.Button(tab, text="Pulse", command=lambda i=idx: self.send_arduino_single(i, 'C')).pack(fill=tk.X, padx=4, pady=2)
+            btn_forward = ttk.Button(tab, text="Forward")
+            btn_forward.pack(fill=tk.X, padx=4, pady=2)
+            btn_forward.bind('<ButtonPress-1>', lambda e, i=idx: self.send_arduino_single(i, 'F'))
+            btn_forward.bind('<ButtonRelease-1>', lambda e, i=idx: self.send_arduino_single(i, 'S'))
+            btn_backward = ttk.Button(tab, text="Backward")
+            btn_backward.pack(fill=tk.X, padx=4, pady=2)
+            btn_backward.bind('<ButtonPress-1>', lambda e, i=idx: self.send_arduino_single(i, 'B'))
+            btn_backward.bind('<ButtonRelease-1>', lambda e, i=idx: self.send_arduino_single(i, 'S'))
+            ttk.Button(tab, text="Stop", command=lambda i=idx: self.send_arduino_single(i, 'S')).pack(fill=tk.X, padx=4, pady=2)
 
-        dist_row = ttk.Frame(stepper_frame); dist_row.pack(fill=tk.X, padx=4, pady=2)
-        ttk.Label(dist_row, text="Distance:").pack(side=tk.LEFT)
-        self.entry_dist = ttk.Entry(dist_row, width=10); self.entry_dist.pack(side=tk.LEFT, padx=4)
-        self.entry_dist.bind("<Return>", lambda e: self.send_distance())
+            dist_row = ttk.Frame(tab); dist_row.pack(fill=tk.X, padx=4, pady=2)
+            ttk.Label(dist_row, text="Distance:").pack(side=tk.LEFT)
+            entry_dist = ttk.Entry(dist_row, width=10); entry_dist.pack(side=tk.LEFT, padx=4)
+            entry_dist.bind("<Return>", lambda e, i=idx: self.send_distance(i))
 
-        bpm_row = ttk.Frame(stepper_frame); bpm_row.pack(fill=tk.X, padx=4, pady=2)
-        ttk.Label(bpm_row, text="BPM:").pack(side=tk.LEFT)
-        self.entry_bpm = ttk.Entry(bpm_row, width=10); self.entry_bpm.pack(side=tk.LEFT, padx=4)
-        self.entry_bpm.bind("<Return>", lambda e: self.send_bpm())
+            bpm_row = ttk.Frame(tab); bpm_row.pack(fill=tk.X, padx=4, pady=2)
+            ttk.Label(bpm_row, text="BPM:").pack(side=tk.LEFT)
+            entry_bpm = ttk.Entry(bpm_row, width=10); entry_bpm.pack(side=tk.LEFT, padx=4)
+            entry_bpm.bind("<Return>", lambda e, i=idx: self.send_bpm(i))
+            self.actuator_entries.append({"dist": entry_dist, "bpm": entry_bpm})
 
         pump_frame = ttk.LabelFrame(right, text="Pump Controls")
         pump_frame.pack(fill=tk.X, padx=2, pady=4)
@@ -238,21 +281,21 @@ class BioreactorApp(tk.Tk):
             return False
         return True
 
-    def send_arduino_single(self, c: str):
+    def send_arduino_single(self, actuator_idx: int, c: str):
         if not self.require_arduino(): return
-        send_single(self.state.arduino_ser, c)
+        send_single(self.state.arduino_ser, actuator_idx, c)
 
-    def send_distance(self):
+    def send_distance(self, actuator_idx: int):
         if not self.require_arduino(): return
-        try: dist = float(self.entry_dist.get().strip())
+        try: dist = float(self.actuator_entries[actuator_idx]["dist"].get().strip())
         except Exception: messagebox.showwarning("Input", "Enter a numeric distance."); return
-        send_distance(self.state.arduino_ser, dist)
+        send_distance(self.state.arduino_ser, actuator_idx, dist)
 
-    def send_bpm(self):
+    def send_bpm(self, actuator_idx: int):
         if not self.require_arduino(): return
-        try: bpm = float(self.entry_bpm.get().strip())
+        try: bpm = float(self.actuator_entries[actuator_idx]["bpm"].get().strip())
         except Exception: messagebox.showwarning("Input", "Enter a numeric BPM."); return
-        send_bpm(self.state.arduino_ser, bpm)
+        send_bpm(self.state.arduino_ser, actuator_idx, bpm)
 
     def set_pump_rpm(self):
         if not self.state.pump.is_ready():
@@ -290,12 +333,15 @@ class BioreactorApp(tk.Tk):
             self.log("Recording stopped.")
 
     def clear_buffers(self):
-        self.state.pressure1_t.clear(); self.state.pressure1_v.clear()
-        self.state.pressure2_t.clear(); self.state.pressure2_v.clear()
-        self.state.flow1_t.clear(); self.state.flow1_v.clear()
-        self.state.flow2_t.clear(); self.state.flow2_v.clear()
-        self.var_p1.set("— mmHg"); self.var_p2.set("— mmHg")
-        self.var_f1.set("— uL/min"); self.var_f2.set("— uL/min"); self.var_temp.set("— °C")
+        for tdeque, vdeque in zip(self.state.pressure_t, self.state.pressure_v):
+            tdeque.clear(); vdeque.clear()
+        for tdeque, vdeque in zip(self.state.flow_t, self.state.flow_v):
+            tdeque.clear(); vdeque.clear()
+        for var in self.var_pressures:
+            var.set("— mmHg")
+        for var in self.var_flows:
+            var.set("— uL/min")
+        self.var_temp.set("— °C")
 
     def on_toggle_smooth(self):
         self.state.smooth_enabled = bool(self.smooth_var.get())
@@ -332,13 +378,21 @@ class BioreactorApp(tk.Tk):
     def reset_plots(self):
         self.state.t0 = time.time()
         self.clear_buffers()
-        for ax in (self.ax_p1,self.ax_p2,self.ax_f1,self.ax_f2):
+        for idx, ax in enumerate(self.pressure_axes):
+            if ax is None:
+                continue
             ax.clear(); ax.grid(True)
-        self.ax_p1.set_title("Pressure 1 (mmHg)"); self.ax_p1.set_ylabel("mmHg")
-        self.ax_p2.set_title("Pressure 2 (mmHg)")
-        self.ax_f1.set_title("Flow 1 (uL/min)"); self.ax_f1.set_xlabel("Time (s)"); self.ax_f1.set_ylabel("uL/min")
-        self.ax_f2.set_title("Flow 2 (uL/min)"); self.ax_f2.set_xlabel("Time (s)")
-        self.canvas.draw_idle()
+            ax.set_title(f"Pressure {idx+1} (mmHg)")
+            ax.set_ylabel("mmHg")
+        for idx, ax in enumerate(self.flow_axes):
+            if ax is None:
+                continue
+            ax.clear(); ax.grid(True)
+            ax.set_title(f"Flow {idx+1} (uL/min)")
+            ax.set_xlabel("Time (s)")
+            ax.set_ylabel("uL/min")
+        for canvas in self.plot_canvases:
+            canvas.draw_idle()
 
     def log(self, text: str):
         self.log_text.insert(tk.END, text + "\n")
@@ -355,43 +409,34 @@ class BioreactorApp(tk.Tk):
                 mtype = msg.get("type")
                 val = msg.get("value")
 
-                if mtype == "pressure1":
-                    self.state.pressure1_t.append(t_rel); self.state.pressure1_v.append(val)
-                    self._trim_window(self.state.pressure1_t, self.state.pressure1_v)
-                    self.var_p1.set(f"{val:.2f} mmHg")
-                    if self.state.recording:
-                        self.state.record_q.put({"ts": ts_iso, "pressure1": f"{val:.6g}"})
-                    updated = True
+                if isinstance(mtype, str) and mtype.startswith("pressure"):
+                    try:
+                        idx = int(mtype.replace("pressure", "")) - 1
+                    except ValueError:
+                        idx = -1
+                    if 0 <= idx < self.pressure_count:
+                        self.state.pressure_t[idx].append(t_rel); self.state.pressure_v[idx].append(val)
+                        self._trim_window(self.state.pressure_t[idx], self.state.pressure_v[idx])
+                        self.var_pressures[idx].set(f"{val:.2f} mmHg")
+                        if self.state.recording:
+                            self.state.record_q.put({"ts": ts_iso, f"pressure{idx+1}": f"{val:.6g}"})
+                        updated = True
 
-                elif mtype == "pressure2":
-                    self.state.pressure2_t.append(t_rel); self.state.pressure2_v.append(val)
-                    self._trim_window(self.state.pressure2_t, self.state.pressure2_v)
-                    self.var_p2.set(f"{val:.2f} mmHg")
-                    if self.state.recording:
-                        self.state.record_q.put({"ts": ts_iso, "pressure2": f"{val:.6g}"})
-                    updated = True
-
-                elif mtype == "flow1":
-                    self.state.flow1_t.append(t_rel); self.state.flow1_v.append(val)
-                    self._trim_window(self.state.flow1_t, self.state.flow1_v)
-                    display_val = val
-                    if self.state.smooth_enabled:
-                        display_val = self._avg_tail(list(self.state.flow1_v), self.state.smooth_window)
-                    self.var_f1.set(f"{display_val:.2f} uL/min")
-                    if self.state.recording:
-                        self.state.record_q.put({"ts": ts_iso, "flow1": f"{val:.6g}"})
-                    updated = True
-
-                elif mtype == "flow2":
-                    self.state.flow2_t.append(t_rel); self.state.flow2_v.append(val)
-                    self._trim_window(self.state.flow2_t, self.state.flow2_v)
-                    display_val = val
-                    if self.state.smooth_enabled:
-                        display_val = self._avg_tail(list(self.state.flow2_v), self.state.smooth_window)
-                    self.var_f2.set(f"{display_val:.2f} uL/min")
-                    if self.state.recording:
-                        self.state.record_q.put({"ts": ts_iso, "flow2": f"{val:.6g}"})
-                    updated = True
+                elif isinstance(mtype, str) and mtype.startswith("flow"):
+                    try:
+                        idx = int(mtype.replace("flow", "")) - 1
+                    except ValueError:
+                        idx = -1
+                    if 0 <= idx < self.flow_count:
+                        self.state.flow_t[idx].append(t_rel); self.state.flow_v[idx].append(val)
+                        self._trim_window(self.state.flow_t[idx], self.state.flow_v[idx])
+                        display_val = val
+                        if self.state.smooth_enabled:
+                            display_val = self._avg_tail(list(self.state.flow_v[idx]), self.state.smooth_window)
+                        self.var_flows[idx].set(f"{display_val:.2f} uL/min")
+                        if self.state.recording:
+                            self.state.record_q.put({"ts": ts_iso, f"flow{idx+1}": f"{val:.6g}"})
+                        updated = True
 
                 elif mtype == "temp1":
                     self.var_temp.set(f"{val:.2f} °C")
@@ -410,23 +455,22 @@ class BioreactorApp(tk.Tk):
                     v = self._smooth(v, self.state.smooth_window)
                 return t, v
 
-            self.ax_p1.clear(); self.ax_p1.set_title("Pressure 1 (mmHg)"); self.ax_p1.set_ylabel("mmHg"); self.ax_p1.grid(True)
-            t,v = series(self.state.pressure1_t, self.state.pressure1_v, False)
-            if t: self.ax_p1.plot(t, v)
+            for idx, ax in enumerate(self.pressure_axes):
+                if ax is None:
+                    continue
+                ax.clear(); ax.set_title(f"Pressure {idx+1} (mmHg)"); ax.set_ylabel("mmHg"); ax.grid(True)
+                t, v = series(self.state.pressure_t[idx], self.state.pressure_v[idx], False)
+                if t: ax.plot(t, v)
 
-            self.ax_p2.clear(); self.ax_p2.set_title("Pressure 2 (mmHg)"); self.ax_p2.grid(True)
-            t,v = series(self.state.pressure2_t, self.state.pressure2_v, False)
-            if t: self.ax_p2.plot(t, v)
+            for idx, ax in enumerate(self.flow_axes):
+                if ax is None:
+                    continue
+                ax.clear(); ax.set_title(f"Flow {idx+1} (uL/min)"); ax.set_xlabel("Time (s)"); ax.set_ylabel("uL/min"); ax.grid(True)
+                t, v = series(self.state.flow_t[idx], self.state.flow_v[idx], True)
+                if t: ax.plot(t, v)
 
-            self.ax_f1.clear(); self.ax_f1.set_title("Flow 1 (uL/min)"); self.ax_f1.set_xlabel("Time (s)"); self.ax_f1.set_ylabel("uL/min"); self.ax_f1.grid(True)
-            t,v = series(self.state.flow1_t, self.state.flow1_v, True)
-            if t: self.ax_f1.plot(t, v)
-
-            self.ax_f2.clear(); self.ax_f2.set_title("Flow 2 (uL/min)"); self.ax_f2.set_xlabel("Time (s)"); self.ax_f2.grid(True)
-            t,v = series(self.state.flow2_t, self.state.flow2_v, True)
-            if t: self.ax_f2.plot(t, v)
-
-            self.canvas.draw_idle()
+            for canvas in self.plot_canvases:
+                canvas.draw_idle()
 
         self.after(50, self.drain_queue)
 
@@ -442,6 +486,19 @@ class BioreactorApp(tk.Tk):
         try: self.disconnect_pump()
         except Exception: pass
         self.destroy()
+
+    def _get_count(self, key: str, default: int)->int:
+        try:
+            value = int(self.cfg.get(key, default))
+        except Exception:
+            value = default
+        return max(1, value)
+
+    def _init_buffers(self)->None:
+        self.state.pressure_t = [deque() for _ in range(self.pressure_count)]
+        self.state.pressure_v = [deque() for _ in range(self.pressure_count)]
+        self.state.flow_t = [deque() for _ in range(self.flow_count)]
+        self.state.flow_v = [deque() for _ in range(self.flow_count)]
 
 def main():
     app = BioreactorApp()
