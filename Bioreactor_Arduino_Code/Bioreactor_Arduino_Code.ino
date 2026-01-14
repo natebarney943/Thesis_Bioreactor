@@ -25,11 +25,11 @@
 //   CLK → Arduino pin A15
 // GND → GND
 // VCC+VDD → 3.3 V
-// ===== Stepper Motor wiring ======
-// Actuator 1: STEP → 49, DIR → 51, EN → 53
-// Actuator 2: STEP → 46, DIR → 48, EN → 50
-// Actuator 3: STEP → 40, DIR → 42, EN → 44
-// GND → GND (STEP-:DIR-:EN-)
+// ===== Stepper Motor wiring (TB6600) ======
+// Actuator 1: STEP- → 49, DIR- → 51, EN- → 53
+// Actuator 2: STEP- → 46, DIR- → 48, EN- → 50
+// Actuator 3: STEP- → 40, DIR- → 42, EN- → 44
+// STEP+, DIR+, EN+ → 5V
 // ======= Flow Sensor 1 wiring =======
 // SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
 // Pin 1 (IRQn)         →	  Not connected       (Optional interrupt / address-change pin)
@@ -124,6 +124,8 @@ const uint8_t STEP_PINS[ACTUATOR_COUNT] = {49, 46, 40};
 const uint8_t DIR_PINS[ACTUATOR_COUNT]  = {51, 48, 42};
 const uint8_t EN_PINS[ACTUATOR_COUNT]   = {53, 50, 44};
 const uint16_t TIMER_BASE_US = 50;
+const uint8_t DRIVER_ON = LOW;
+const uint8_t DRIVER_OFF = HIGH;
 
 // Declare motor control variables
 int steps_in_mm = 1600;           // 1600 steps = 1 mm (your actuator)
@@ -175,9 +177,9 @@ void motor_timer_init() {
     pinMode(STEP_PINS[i], OUTPUT);
     pinMode(DIR_PINS[i], OUTPUT);
     pinMode(EN_PINS[i], OUTPUT);
-    digitalWrite(EN_PINS[i], HIGH);
-    digitalWrite(DIR_PINS[i], HIGH);
-    digitalWrite(STEP_PINS[i], LOW);
+    digitalWrite(EN_PINS[i], DRIVER_OFF);
+    digitalWrite(DIR_PINS[i], DRIVER_ON);
+    digitalWrite(STEP_PINS[i], DRIVER_OFF);
   }
 
   // Timer1 CTC, prescaler 8 => 0.5 µs per tick
@@ -195,14 +197,14 @@ ISR(TIMER1_COMPA_vect) {
       continue;
     }
     if (!step_state[i]) {
-      digitalWrite(STEP_PINS[i], HIGH);
+      digitalWrite(STEP_PINS[i], DRIVER_ON);
       step_state[i] = true;
       step_count[i]++;
       if (step_pulse_mode[i] && step_count[i] >= step_target[i]) {
         step_enable[i] = false;
       }
     } else {
-      digitalWrite(STEP_PINS[i], LOW);
+      digitalWrite(STEP_PINS[i], DRIVER_OFF);
       step_state[i] = false;
     }
     step_tick_countdown[i] = step_half_ticks[i];
@@ -222,8 +224,8 @@ void motor_set_interval_us(uint8_t actuator, uint32_t us_per_step) {
 }
 
 void motor_start_continuous(uint8_t actuator, bool dir_cw) {
-  digitalWrite(EN_PINS[actuator], LOW);
-  digitalWrite(DIR_PINS[actuator], dir_cw ? HIGH : LOW);
+  digitalWrite(EN_PINS[actuator], DRIVER_ON);
+  digitalWrite(DIR_PINS[actuator], dir_cw ? DRIVER_ON : DRIVER_OFF);
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     step_pulse_mode[actuator] = false;
     step_count[actuator] = 0;
@@ -233,8 +235,8 @@ void motor_start_continuous(uint8_t actuator, bool dir_cw) {
 }
 
 void motor_start_pulse(uint8_t actuator, bool dir_cw, uint32_t steps) {
-  digitalWrite(EN_PINS[actuator], LOW);
-  digitalWrite(DIR_PINS[actuator], dir_cw ? HIGH : LOW);
+  digitalWrite(EN_PINS[actuator], DRIVER_ON);
+  digitalWrite(DIR_PINS[actuator], dir_cw ? DRIVER_ON : DRIVER_OFF);
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     step_pulse_mode[actuator] = true;
     step_target[actuator] = steps;
@@ -246,7 +248,7 @@ void motor_start_pulse(uint8_t actuator, bool dir_cw, uint32_t steps) {
 
 void motor_stop(uint8_t actuator) {
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { step_enable[actuator] = false; }
-  digitalWrite(EN_PINS[actuator], HIGH);
+  digitalWrite(EN_PINS[actuator], DRIVER_OFF);
 }
 
 void pulseCycleTick() {
@@ -570,9 +572,9 @@ void readPressure() {
 
 void resetBEDPins() {
   for (uint8_t i = 0; i < ACTUATOR_COUNT; ++i) {
-    digitalWrite(STEP_PINS[i], LOW);
-    digitalWrite(DIR_PINS[i], HIGH);
-    digitalWrite(EN_PINS[i], HIGH);
+    digitalWrite(STEP_PINS[i], DRIVER_OFF);
+    digitalWrite(DIR_PINS[i], DRIVER_ON);
+    digitalWrite(EN_PINS[i], DRIVER_OFF);
   }
 }
 
