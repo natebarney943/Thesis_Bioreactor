@@ -92,6 +92,8 @@ class BioreactorApp(tk.Tk):
         self.var_flows = [tk.StringVar(value="— uL/min") for _ in range(self.flow_count)]
         self.var_temp = tk.StringVar(value="— °C")
         labels = [("Pump speed:", self.var_pump_speed), ("Temperature:", self.var_temp)]
+        labels.append(("", None)) 
+        labels.append(("", None))
         for idx in range(max(self.flow_count, self.pressure_count)):
             if idx < self.flow_count:
                 labels.append((f"Flow {idx+1}:", self.var_flows[idx]))
@@ -506,3 +508,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
