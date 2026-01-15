@@ -78,6 +78,14 @@
 // Pin 4 (GND)          →	  Arduino GND          (Ground)
 // Pin 5 (SCL)          →	  I2C Expander SC5     (I²C clock)
 // Pin 6 (N/A)          →	  Not connected        (Nonfunctional)
+// ======= I2C Expander =======
+// VIN     →    Arduino 3.3 V
+// GND     →    GND
+// SDA	   →    Arduino pin 20
+// SCL     →    Arduino pin 21
+// A0      →    GND -|
+// A1      →    GND -|----This makes address 0x70 (this is defauls so scn be left not connected)
+// A2      →    GND -|
 // ---------------------------------------------------------------------------
 
 
