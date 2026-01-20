@@ -133,6 +133,7 @@ const uint8_t EN_PINS[ACTUATOR_COUNT]   = {53, 50, 44};
 const uint16_t TIMER_BASE_US = 50;
 const uint8_t DRIVER_ON = HIGH;
 const uint8_t DRIVER_OFF = LOW;
+const bool DIR_INVERT[ACTUATOR_COUNT] = {false, true, true}; // set true to flip direction per actuator
 
 // Declare motor control variables
 int steps_in_mm = 1600;           // 1600 steps = 1 mm (your actuator)
@@ -232,7 +233,8 @@ void motor_set_interval_us(uint8_t actuator, uint32_t us_per_step) {
 
 void motor_start_continuous(uint8_t actuator, bool dir_cw) {
   digitalWrite(EN_PINS[actuator], DRIVER_ON);
-  digitalWrite(DIR_PINS[actuator], dir_cw ? DRIVER_ON : DRIVER_OFF);
+  bool dir_level = dir_cw ^ DIR_INVERT[actuator];
+  digitalWrite(DIR_PINS[actuator], dir_level ? DRIVER_ON : DRIVER_OFF);
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     step_pulse_mode[actuator] = false;
     step_count[actuator] = 0;
@@ -243,7 +245,8 @@ void motor_start_continuous(uint8_t actuator, bool dir_cw) {
 
 void motor_start_pulse(uint8_t actuator, bool dir_cw, uint32_t steps) {
   digitalWrite(EN_PINS[actuator], DRIVER_ON);
-  digitalWrite(DIR_PINS[actuator], dir_cw ? DRIVER_ON : DRIVER_OFF);
+  bool dir_level = dir_cw ^ DIR_INVERT[actuator];
+  digitalWrite(DIR_PINS[actuator], dir_level ? DRIVER_ON : DRIVER_OFF);
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     step_pulse_mode[actuator] = true;
     step_target[actuator] = steps;
