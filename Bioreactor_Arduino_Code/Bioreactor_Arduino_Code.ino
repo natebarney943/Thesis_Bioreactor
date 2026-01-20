@@ -26,10 +26,10 @@
 // GND → GND
 // VCC+VDD → 3.3 V
 // ===== Stepper Motor wiring (TB6600) ======
-// Actuator 1: STEP- → 49, DIR- → 51, EN- → 53
-// Actuator 2: STEP- → 46, DIR- → 48, EN- → 50
-// Actuator 3: STEP- → 40, DIR- → 42, EN- → 44
-// STEP+, DIR+, EN+ → 5V
+// Actuator 1: STEP+ → 49, DIR+ → 51, EN+ → 53
+// Actuator 2: STEP+ → 46, DIR+ → 48, EN+ → 50
+// Actuator 3: STEP+ → 40, DIR+ → 42, EN+ → 44
+// STEP-, DIR-, EN- → GND
 // ======= Flow Sensor 1 wiring =======
 // SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
 // Pin 1 (IRQn)         →	  Not connected       (Optional interrupt / address-change pin)
@@ -84,7 +84,7 @@
 // SDA	   →    Arduino pin 20
 // SCL     →    Arduino pin 21
 // A0      →    GND -|
-// A1      →    GND -|----This makes address 0x70 (this is defauls so scn be left not connected)
+// A1      →    GND -|----This makes address 0x70 (this is defauls so can be left not connected)
 // A2      →    GND -|
 // ---------------------------------------------------------------------------
 
@@ -95,7 +95,6 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include "Wire.h"
-#include "HX711.h"
 
 // ---- Flow Sensor via TCA9548A (SLF3x raw I2C) ----
 #include "sensirion-lf.h"
@@ -132,8 +131,8 @@ const uint8_t STEP_PINS[ACTUATOR_COUNT] = {49, 46, 40};
 const uint8_t DIR_PINS[ACTUATOR_COUNT]  = {51, 48, 42};
 const uint8_t EN_PINS[ACTUATOR_COUNT]   = {53, 50, 44};
 const uint16_t TIMER_BASE_US = 50;
-const uint8_t DRIVER_ON = LOW;
-const uint8_t DRIVER_OFF = HIGH;
+const uint8_t DRIVER_ON = HIGH;
+const uint8_t DRIVER_OFF = LOW;
 
 // Declare motor control variables
 int steps_in_mm = 1600;           // 1600 steps = 1 mm (your actuator)
