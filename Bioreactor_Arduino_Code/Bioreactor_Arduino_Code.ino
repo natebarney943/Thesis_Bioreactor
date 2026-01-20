@@ -26,10 +26,10 @@
 // GND → GND
 // VCC+VDD → 3.3 V
 // ===== Stepper Motor wiring (TB6600) ======
-// Actuator 1: STEP+ → 49, DIR+ → 51, EN+ → 53
-// Actuator 2: STEP+ → 46, DIR+ → 48, EN+ → 50
-// Actuator 3: STEP+ → 40, DIR+ → 42, EN+ → 44
-// STEP-, DIR-, EN- → GND
+// Actuator 1: PUL- → 49, DIR- → 51, EN- → 53
+// Actuator 2: PUL- → 41, DIR- → 43, EN- → 45
+// Actuator 3: PUL- → 33, DIR- → 35, EN- → 37
+// PUL+, DIR+, EN+ → 5V
 // ======= Flow Sensor 1 wiring =======
 // SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
 // Pin 1 (IRQn)         →	  Not connected       (Optional interrupt / address-change pin)
@@ -86,6 +86,7 @@
 // A0      →    GND -|
 // A1      →    GND -|----This makes address 0x70 (this is defauls so can be left not connected)
 // A2      →    GND -|
+
 // ---------------------------------------------------------------------------
 
 
@@ -95,8 +96,9 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include "Wire.h"
+#include "HX711.h"
 
-// ---- Flow Sensor via TCA9548A (SLF3x raw I2C) ----
+// ---- Flow Sensor via TCA9543A (SLF3x raw I2C) ----
 #include "sensirion-lf.h"
 #define MULTIPLEX_ADDR 0x70   // address for multiplexer
 #define SENSOR_ADDR 0x08      // I2C address for SLF3x sensors
@@ -127,13 +129,12 @@ uint8_t numFlowChannels = 0;
 
 // ========================= Stepper Motor Setup =========================
 const uint8_t ACTUATOR_COUNT = 3;
-const uint8_t STEP_PINS[ACTUATOR_COUNT] = {49, 46, 40};
-const uint8_t DIR_PINS[ACTUATOR_COUNT]  = {51, 48, 42};
-const uint8_t EN_PINS[ACTUATOR_COUNT]   = {53, 50, 44};
+const uint8_t STEP_PINS[ACTUATOR_COUNT] = {49, 41, 33};
+const uint8_t DIR_PINS[ACTUATOR_COUNT]  = {51, 43, 35};
+const uint8_t EN_PINS[ACTUATOR_COUNT]   = {53, 45, 37};
 const uint16_t TIMER_BASE_US = 50;
-const uint8_t DRIVER_ON = HIGH;
-const uint8_t DRIVER_OFF = LOW;
-const bool DIR_INVERT[ACTUATOR_COUNT] = {false, true, true}; // set true to flip direction per actuator
+const uint8_t DRIVER_ON = LOW;
+const uint8_t DRIVER_OFF = HIGH;
 
 // Declare motor control variables
 int steps_in_mm = 1600;           // 1600 steps = 1 mm (your actuator)
@@ -233,8 +234,7 @@ void motor_set_interval_us(uint8_t actuator, uint32_t us_per_step) {
 
 void motor_start_continuous(uint8_t actuator, bool dir_cw) {
   digitalWrite(EN_PINS[actuator], DRIVER_ON);
-  bool dir_level = dir_cw ^ DIR_INVERT[actuator];
-  digitalWrite(DIR_PINS[actuator], dir_level ? DRIVER_ON : DRIVER_OFF);
+  digitalWrite(DIR_PINS[actuator], dir_cw ? DRIVER_ON : DRIVER_OFF);
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     step_pulse_mode[actuator] = false;
     step_count[actuator] = 0;
@@ -245,8 +245,7 @@ void motor_start_continuous(uint8_t actuator, bool dir_cw) {
 
 void motor_start_pulse(uint8_t actuator, bool dir_cw, uint32_t steps) {
   digitalWrite(EN_PINS[actuator], DRIVER_ON);
-  bool dir_level = dir_cw ^ DIR_INVERT[actuator];
-  digitalWrite(DIR_PINS[actuator], dir_level ? DRIVER_ON : DRIVER_OFF);
+  digitalWrite(DIR_PINS[actuator], dir_cw ? DRIVER_ON : DRIVER_OFF);
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     step_pulse_mode[actuator] = true;
     step_target[actuator] = steps;
