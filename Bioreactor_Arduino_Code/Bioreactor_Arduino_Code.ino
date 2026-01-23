@@ -186,7 +186,7 @@ void motor_timer_init() {
     pinMode(STEP_PINS[i], OUTPUT);
     pinMode(DIR_PINS[i], OUTPUT);
     pinMode(EN_PINS[i], OUTPUT);
-    digitalWrite(EN_PINS[i], DRIVER_OFF);
+    digitalWrite(EN_PINS[i], DRIVER_ON);
     digitalWrite(DIR_PINS[i], DRIVER_ON);
     digitalWrite(STEP_PINS[i], DRIVER_OFF);
   }
@@ -539,7 +539,7 @@ void initializePressureSensor() {
     pressureSensors[i].set_gain(128);
   }
   delay(500);
-  Serial.println("Set pressure to 0 and push 'Pulse'");
+  Serial.println("Set pressure to 0 and push 'Stop (Arduino)'");
   while (Serial.available() == 0);
   while (Serial.available()) Serial.read(); // flush input
   for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
