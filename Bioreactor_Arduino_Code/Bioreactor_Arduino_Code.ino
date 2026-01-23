@@ -26,10 +26,10 @@
 // GND → GND
 // VCC+VDD → 3.3 V
 // ===== Stepper Motor wiring (TB6600) ======
-// Actuator 1: PUL- → 49, DIR- → 51, EN- → 53
-// Actuator 2: PUL- → 41, DIR- → 43, EN- → 45
-// Actuator 3: PUL- → 33, DIR- → 35, EN- → 37
-// PUL+, DIR+, EN+ → 5V
+// Actuator 1: STEP+ → 49, DIR+ → 51, EN+ → 53
+// Actuator 2: STEP+ → 46, DIR+ → 48, EN+ → 50
+// Actuator 3: STEP+ → 40, DIR+ → 42, EN+ → 44
+// STEP-, DIR-, EN- → GND
 // ======= Flow Sensor 1 wiring =======
 // SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
 // Pin 1 (IRQn)         →	  Not connected       (Optional interrupt / address-change pin)
