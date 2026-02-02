@@ -96,8 +96,6 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include "Wire.h"
-#include "HX711.h"
-
 // ---- Flow Sensor via TCA9543A (SLF3x raw I2C) ----
 #include <math.h>
 #include "sensirion-lf.h"
@@ -290,26 +288,36 @@ static void updateActuatorTiming(uint8_t actuator) {
 
 static void applyDistance(uint8_t actuator, float mm) {
   steps_to_move[actuator] = (int)(mm * steps_in_mm);
-  Serial.print("Pulse width set to ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" pulse width set to ");
   Serial.print(mm, 3);
   Serial.println(" mm");
 
   // Recompute speed from current BPM
   updateActuatorTiming(actuator);
-  Serial.print("Speed set to ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" speed set to ");
   Serial.print(speed_mm_s[actuator], 2);
   Serial.println(" mm/s");
-  Serial.print("BPM: ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" BPM: ");
   Serial.println(bpm[actuator], 2);
 }
 
 static void applyBpm(uint8_t actuator, float bpm_in) {
   bpm[actuator] = bpm_in;
   updateActuatorTiming(actuator);
-  Serial.print("Speed set to ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" speed set to ");
   Serial.print(speed_mm_s[actuator], 2);
   Serial.println(" mm/s");
-  Serial.print("BPM: ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" BPM: ");
   Serial.println(bpm[actuator], 2);
 }
 
@@ -396,6 +404,9 @@ void pollSerialCommands() {
         pulse_steps_cached[cp_actuator] = (uint32_t)steps_to_move[cp_actuator];  // snapshot current distance
         pulse_forward_phase[cp_actuator] = true;                    // start with forward leg
         pulse_cycle_enable[cp_actuator] = true;
+        Serial.print("Actuator ");
+        Serial.print(cp_actuator + 1);
+        Serial.println(" pulse mode active");
 
         // If motor is idle right now, kick off the first leg immediately.
         if (!step_enable[cp_actuator]) {
