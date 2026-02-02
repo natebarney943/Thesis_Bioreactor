@@ -28,6 +28,7 @@ BAUD_ARDUINO = 115200
 BAUD_PUMP = 9600
 RECORD_BUCKET_MS = 100  # group events within this window into one CSV row
 RECORDINGS_DIR = "Recordings"
+PLOT_REFRESH_HZ = 10
 
 @dataclass
 class State:
@@ -117,6 +118,7 @@ class BioreactorApp(tk.Tk):
         self.flow_axes = [None] * self.flow_count
         self.plot_canvases = []
         self.plot_figures = []
+        self.last_plot_draw = 0.0
         tabs_needed = max(self.pressure_count, self.flow_count)
         tabs_needed = int(math.ceil(tabs_needed / 3)) if tabs_needed > 0 else 1
         for tab_idx in range(tabs_needed):
@@ -499,7 +501,8 @@ class BioreactorApp(tk.Tk):
         except queue.Empty:
             pass
 
-        if updated:
+        refresh_interval = 1.0 / PLOT_REFRESH_HZ
+        if updated and (t_now - self.last_plot_draw) >= refresh_interval:
             def series(tdeque, vdeque, do_smooth: bool):
                 t = list(tdeque); v = list(vdeque)
                 if do_smooth and self.state.smooth_enabled:
@@ -522,6 +525,7 @@ class BioreactorApp(tk.Tk):
 
             for canvas in self.plot_canvases:
                 canvas.draw_idle()
+            self.last_plot_draw = t_now
 
         self.after(50, self.drain_queue)
 
