@@ -322,7 +322,7 @@ class BioreactorApp(tk.Tk):
 
     def toggle_recording(self):
         if not self.state.recording:
-            timestamp = datetime.now().strftime("%Y.%m.%d_%H:%M")
+            timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M")
             base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
             recordings_dir = os.path.join(base_dir, RECORDINGS_DIR)
             os.makedirs(recordings_dir, exist_ok=True)
