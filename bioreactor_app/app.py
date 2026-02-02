@@ -1,4 +1,5 @@
 import time, queue, threading
+import os
 import math
 from collections import deque
 from datetime import datetime
@@ -26,6 +27,7 @@ from .data_recorder import RecordingWriter
 BAUD_ARDUINO = 115200
 BAUD_PUMP = 9600
 RECORD_BUCKET_MS = 100  # group events within this window into one CSV row
+RECORDINGS_DIR = "Recordings"
 
 @dataclass
 class State:
@@ -318,8 +320,11 @@ class BioreactorApp(tk.Tk):
 
     def toggle_recording(self):
         if not self.state.recording:
-            path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV","*.csv")])
-            if not path: return
+            timestamp = datetime.now().strftime("%Y.%m.%d_%H:%M")
+            base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+            recordings_dir = os.path.join(base_dir, RECORDINGS_DIR)
+            os.makedirs(recordings_dir, exist_ok=True)
+            path = os.path.join(recordings_dir, f"{timestamp}.csv")
             try:
                 self.state.record_stop.clear()
                 self.state.record_thread = RecordingWriter(path, self.state.record_q, self.state.record_stop)
