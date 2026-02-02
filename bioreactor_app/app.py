@@ -237,7 +237,13 @@ class BioreactorApp(tk.Tk):
             self.state.t0 = time.time()
             self.clear_buffers()
             self.state.stop_event.clear()
-            self.state.worker = SerialWorker(self.state.arduino_ser, self.state.q, self.state.stop_event)
+            self.state.worker = SerialWorker(
+                self.state.arduino_ser,
+                self.state.q,
+                self.state.stop_event,
+                pressure_count=self.pressure_count,
+                flow_count=self.flow_count,
+            )
             self.state.worker.start()
             self.log(f"Connected Arduino on {port} @ {BAUD_ARDUINO} baud.")
             self.cfg["arduino_port"] = port; save_config(self.cfg)
@@ -411,7 +417,45 @@ class BioreactorApp(tk.Tk):
                 mtype = msg.get("type")
                 val = msg.get("value")
 
-                if isinstance(mtype, str) and mtype.startswith("pressure"):
+                if mtype == "window":
+                    flows = msg.get("flows", [])
+                    pressures = msg.get("pressures", [])
+                    temp_val = msg.get("temp", None)
+                    record_payload = {"ts": ts_iso}
+
+                    for idx, val in enumerate(pressures):
+                        if idx >= self.pressure_count:
+                            break
+                        if val is None or (isinstance(val, float) and math.isnan(val)):
+                            continue
+                        self.state.pressure_t[idx].append(t_rel); self.state.pressure_v[idx].append(val)
+                        self._trim_window(self.state.pressure_t[idx], self.state.pressure_v[idx])
+                        self.var_pressures[idx].set(f"{val:.2f} mmHg")
+                        record_payload[f"pressure{idx+1}"] = f"{val:.6g}"
+                        updated = True
+
+                    for idx, val in enumerate(flows):
+                        if idx >= self.flow_count:
+                            break
+                        if val is None or (isinstance(val, float) and math.isnan(val)):
+                            continue
+                        self.state.flow_t[idx].append(t_rel); self.state.flow_v[idx].append(val)
+                        self._trim_window(self.state.flow_t[idx], self.state.flow_v[idx])
+                        display_val = val
+                        if self.state.smooth_enabled:
+                            display_val = self._avg_tail(list(self.state.flow_v[idx]), self.state.smooth_window)
+                        self.var_flows[idx].set(f"{display_val:.2f} uL/min")
+                        record_payload[f"flow{idx+1}"] = f"{val:.6g}"
+                        updated = True
+
+                    if temp_val is not None and not (isinstance(temp_val, float) and math.isnan(temp_val)):
+                        self.var_temp.set(f"{temp_val:.2f} °C")
+                        record_payload["tempC"] = f"{temp_val:.6g}"
+
+                    if self.state.recording and len(record_payload) > 1:
+                        self.state.record_q.put(record_payload)
+
+                elif isinstance(mtype, str) and mtype.startswith("pressure"):
                     try:
                         idx = int(mtype.replace("pressure", "")) - 1
                     except ValueError:
