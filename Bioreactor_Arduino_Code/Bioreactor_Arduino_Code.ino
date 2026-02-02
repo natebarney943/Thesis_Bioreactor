@@ -96,32 +96,23 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include "Wire.h"
-#include "HX711.h"
-
 // ---- Flow Sensor via TCA9543A (SLF3x raw I2C) ----
+#include <math.h>
 #include "sensirion-lf.h"
 #define MULTIPLEX_ADDR 0x70   // address for multiplexer
 #define SENSOR_ADDR 0x08      // I2C address for SLF3x sensors
 
-unsigned long lastFlowRead = 0;
-const unsigned long flowInterval = 100;   // default = 100 ms
-float current_flow = 0.0;
-float current_temp = 0.0;
+float flowReadings[8] = {NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN};
+float windowTempC = NAN;
 
 // Scale factors from SLF3S-0600F datasheet:
 const float flowScaleFactor = 10.0;    // Flow Scale Factor: raw/10 = mL/min
 const float tempScaleFactor = 200.0;   // Temperature Scale Factor: raw/200 = °C
 
-// Print throttling (avoid serial congestion)
-unsigned long lastPrint_ms = 0;
-const uint16_t PRINT_PERIOD_MS = 50;   // ~20 Hz max
-
-// Flow cycle window (read one channel per window)
+// Flow/pressure cycle window (read all channels per window)
 const uint16_t FLOW_PERIOD_MS  = 100;  // 10 Hz window
 
 unsigned long now = 0;
-float flow = 0.0;
-int activeChannels = 0;
 uint8_t status = 0;
 
 uint8_t flowChannels[8];
@@ -154,10 +145,7 @@ const uint8_t PRESSURE_CLK_PINS[PRESSURE_COUNT]  = {A1, A4, A7, A10, A13, A15};
 const float excitationVoltage = 3.3;
 const float sensitivity = 0.197;    // Sensor sensitivity in mV/psi per Volt excitation (datasheet = 0.2584)
 float offsets[PRESSURE_COUNT] = {0, 0, 0, 0, 0, 0};
-
-// Timer variables for pressure reading
-unsigned long previousMillis = 0;
-const long pressinterval = 100; // 0.1 second sampling interval
+float pressureReadings[PRESSURE_COUNT] = {NAN, NAN, NAN, NAN, NAN, NAN};
 
 // ========================= pH Sensor Setup =========================
 //#include <Ezo_uart.h>
@@ -300,26 +288,36 @@ static void updateActuatorTiming(uint8_t actuator) {
 
 static void applyDistance(uint8_t actuator, float mm) {
   steps_to_move[actuator] = (int)(mm * steps_in_mm);
-  Serial.print("Pulse width set to ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" pulse width set to ");
   Serial.print(mm, 3);
   Serial.println(" mm");
 
   // Recompute speed from current BPM
   updateActuatorTiming(actuator);
-  Serial.print("Speed set to ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" speed set to ");
   Serial.print(speed_mm_s[actuator], 2);
   Serial.println(" mm/s");
-  Serial.print("BPM: ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" BPM: ");
   Serial.println(bpm[actuator], 2);
 }
 
 static void applyBpm(uint8_t actuator, float bpm_in) {
   bpm[actuator] = bpm_in;
   updateActuatorTiming(actuator);
-  Serial.print("Speed set to ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" speed set to ");
   Serial.print(speed_mm_s[actuator], 2);
   Serial.println(" mm/s");
-  Serial.print("BPM: ");
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" BPM: ");
   Serial.println(bpm[actuator], 2);
 }
 
@@ -406,6 +404,9 @@ void pollSerialCommands() {
         pulse_steps_cached[cp_actuator] = (uint32_t)steps_to_move[cp_actuator];  // snapshot current distance
         pulse_forward_phase[cp_actuator] = true;                    // start with forward leg
         pulse_cycle_enable[cp_actuator] = true;
+        Serial.print("Actuator ");
+        Serial.print(cp_actuator + 1);
+        Serial.println(" pulse mode active");
 
         // If motor is idle right now, kick off the first leg immediately.
         if (!step_enable[cp_actuator]) {
@@ -480,8 +481,8 @@ void initializeFlowSensors() {
 }
 
 //read a single channel (logicalIndex = 0 → Flow1, 1 → Flow2, ...)
-void readFlowChannelIndex(uint8_t logicalIndex) {
-  if (logicalIndex >= numFlowChannels) return;
+bool readFlowChannelIndex(uint8_t logicalIndex, float &flow_out, float &temp_out) {
+  if (logicalIndex >= numFlowChannels) return false;
   uint8_t ch = flowChannels[logicalIndex];
   I2CSelect(ch);
   delayMicroseconds(300); // short settle after mux switch
@@ -490,48 +491,78 @@ void readFlowChannelIndex(uint8_t logicalIndex) {
   Wire.requestFrom(SENSOR_ADDR, 6);
   if (Wire.available() < 6) {
     while (Wire.available()) Wire.read();
-    return;
+    return false;
   }
 
   int16_t raw_flow = (Wire.read() << 8) | Wire.read(); (void)Wire.read(); // discard CRC
   int16_t raw_temp = (Wire.read() << 8) | Wire.read(); (void)Wire.read(); // discard CRC
 
-  current_flow = (float)raw_flow / flowScaleFactor;   // uL/min
-  current_temp = (float)raw_temp / tempScaleFactor;   // °C
+  flow_out = (float)raw_flow / flowScaleFactor;   // uL/min
+  temp_out = (float)raw_temp / tempScaleFactor;   // °C
+  return true;
+}
 
-  // Throttle prints
-  unsigned long nowp = millis();
-  if (nowp - lastPrint_ms >= PRINT_PERIOD_MS) {
-    uint8_t flowIndex = logicalIndex + 1;
-    Serial.print("Flow");
-    Serial.print(flowIndex);
-    Serial.print(":");
-    Serial.println(current_flow, 3); // uL/min
-    if (logicalIndex == 0) {
-      Serial.print("Temperature1:");
-      Serial.println(current_temp, 3);
+void readPressureSamples(float *out_pressures) {
+  for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
+    if (pressureSensors[i].is_ready()) {
+      long rawData = pressureSensors[i].read() - offsets[i];
+      float voltage = (rawData * excitationVoltage) / (16777216.0 * 128);
+      float pressurePsi = (voltage * 1000) / (sensitivity * excitationVoltage);
+      out_pressures[i] = pressurePsi * 51.7149;
+    } else {
+      out_pressures[i] = NAN;
     }
-    lastPrint_ms = nowp;
   }
 }
 
-// Wrapper to run flow timing inside main loop (cycle one flow per window)
-void flowTiming() {
+void readFlowSamples(float *out_flows, float &temp_out) {
+  temp_out = NAN;
+  for (uint8_t flowIndex = 0; flowIndex < numFlowChannels; ++flowIndex) {
+    float flow_val = NAN;
+    float temp_val = NAN;
+    if (readFlowChannelIndex(flowIndex, flow_val, temp_val)) {
+      if (isnan(temp_out)) {
+        temp_out = temp_val;
+      }
+    }
+    out_flows[flowIndex] = flow_val;
+  }
+}
+
+void printWindowData(const float *flows, uint8_t flowCount, const float *pressures, uint8_t pressureCount, float tempC) {
+  Serial.print("DATA:");
+  bool first = true;
+  for (uint8_t i = 0; i < flowCount; ++i) {
+    if (!first) Serial.print(",");
+    Serial.print(flows[i], 3);
+    first = false;
+  }
+  for (uint8_t i = 0; i < pressureCount; ++i) {
+    if (!first) Serial.print(",");
+    Serial.print(pressures[i], 3);
+    first = false;
+  }
+  if (!isnan(tempC)) {
+    if (!first) Serial.print(",");
+    Serial.print(tempC, 3);
+  }
+  Serial.println();
+}
+
+// Wrapper to run flow/pressure timing inside main loop (read all flows/pressures per window)
+void sensorWindowTiming() {
   now = millis();
   static uint32_t lastWindow = 0;
-  static uint8_t flowIndex = 0;
   uint32_t window = now / FLOW_PERIOD_MS;
   if (window != lastWindow) {
     lastWindow = window;
     if (numFlowChannels > 0) {
-      readFlowChannelIndex(flowIndex);
-      flowIndex = (flowIndex + 1) % numFlowChannels;
+      readFlowSamples(flowReadings, windowTempC);
     }
+    readPressureSamples(pressureReadings);
+    printWindowData(flowReadings, numFlowChannels, pressureReadings, PRESSURE_COUNT, windowTempC);
   }
-  lastFlowRead = now;
 }
-
-// ===================== Pressure Sensor Functions =====================
 
 void initializePressureSensor() {
   for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
@@ -551,31 +582,6 @@ void initializePressureSensor() {
     delay(500);
   }
 }
-
-void pressureTiming() {
-  unsigned long currentMillis = millis();
-  if (currentMillis - previousMillis >= pressinterval) {
-    previousMillis = currentMillis;
-    readPressure();
-  }
-}
-
-void readPressure() {
-  for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
-    if (pressureSensors[i].is_ready()) {
-      long rawData = pressureSensors[i].read() - offsets[i];
-      float voltage = (rawData * excitationVoltage) / (16777216.0 * 128);
-      float pressurePsi = (voltage * 1000) / (sensitivity * excitationVoltage);
-      float pressuremmHg = pressurePsi * 51.7149;
-      Serial.print("Pressure");
-      Serial.print(i + 1);
-      Serial.print(":");
-      Serial.println(pressuremmHg);
-    }
-  }
-}
-
-
 
 // ===================== Stepper Motor Functions =====================
 
@@ -604,11 +610,11 @@ void bpmStep(float bpm_in) {
 void pulseStep() {
   // Forward pulse
   motor_start_pulse(0, true, steps_to_move[0]);
-  while (step_enable[0]) { pressureTiming(); flowTiming(); }
+  while (step_enable[0]) { sensorWindowTiming(); }
 
   // Backward pulse
   motor_start_pulse(0, false, steps_to_move[0]);
-  while (step_enable[0]) { pressureTiming(); flowTiming(); }
+  while (step_enable[0]) { sensorWindowTiming(); }
 }
 
 
@@ -638,8 +644,7 @@ void setup() {
 // ========================= LOOP =========================
 void loop() {
   // Periodic sensor readings
-  pressureTiming();  // reads and prints pressure every 'pressinterval'
-  flowTiming();      // reads and prints flow (staggered within 100 ms window)
+  sensorWindowTiming();  // reads and prints flow/pressure per window
 
   pulseCycleTick();
 

@@ -1,4 +1,5 @@
 import time, queue, threading
+import os
 import math
 from collections import deque
 from datetime import datetime
@@ -26,6 +27,8 @@ from .data_recorder import RecordingWriter
 BAUD_ARDUINO = 115200
 BAUD_PUMP = 9600
 RECORD_BUCKET_MS = 100  # group events within this window into one CSV row
+RECORDINGS_DIR = "Recordings"
+PLOT_REFRESH_HZ = 10
 
 @dataclass
 class State:
@@ -115,6 +118,7 @@ class BioreactorApp(tk.Tk):
         self.flow_axes = [None] * self.flow_count
         self.plot_canvases = []
         self.plot_figures = []
+        self.last_plot_draw = 0.0
         tabs_needed = max(self.pressure_count, self.flow_count)
         tabs_needed = int(math.ceil(tabs_needed / 3)) if tabs_needed > 0 else 1
         for tab_idx in range(tabs_needed):
@@ -237,7 +241,13 @@ class BioreactorApp(tk.Tk):
             self.state.t0 = time.time()
             self.clear_buffers()
             self.state.stop_event.clear()
-            self.state.worker = SerialWorker(self.state.arduino_ser, self.state.q, self.state.stop_event)
+            self.state.worker = SerialWorker(
+                self.state.arduino_ser,
+                self.state.q,
+                self.state.stop_event,
+                pressure_count=self.pressure_count,
+                flow_count=self.flow_count,
+            )
             self.state.worker.start()
             self.log(f"Connected Arduino on {port} @ {BAUD_ARDUINO} baud.")
             self.cfg["arduino_port"] = port; save_config(self.cfg)
@@ -312,8 +322,11 @@ class BioreactorApp(tk.Tk):
 
     def toggle_recording(self):
         if not self.state.recording:
-            path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV","*.csv")])
-            if not path: return
+            timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M")
+            base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+            recordings_dir = os.path.join(base_dir, RECORDINGS_DIR)
+            os.makedirs(recordings_dir, exist_ok=True)
+            path = os.path.join(recordings_dir, f"{timestamp}.csv")
             try:
                 self.state.record_stop.clear()
                 self.state.record_thread = RecordingWriter(path, self.state.record_q, self.state.record_stop)
@@ -411,7 +424,45 @@ class BioreactorApp(tk.Tk):
                 mtype = msg.get("type")
                 val = msg.get("value")
 
-                if isinstance(mtype, str) and mtype.startswith("pressure"):
+                if mtype == "window":
+                    flows = msg.get("flows", [])
+                    pressures = msg.get("pressures", [])
+                    temp_val = msg.get("temp", None)
+                    record_payload = {"ts": ts_iso}
+
+                    for idx, val in enumerate(pressures):
+                        if idx >= self.pressure_count:
+                            break
+                        if val is None or (isinstance(val, float) and math.isnan(val)):
+                            continue
+                        self.state.pressure_t[idx].append(t_rel); self.state.pressure_v[idx].append(val)
+                        self._trim_window(self.state.pressure_t[idx], self.state.pressure_v[idx])
+                        self.var_pressures[idx].set(f"{val:.2f} mmHg")
+                        record_payload[f"pressure{idx+1}"] = f"{val:.6g}"
+                        updated = True
+
+                    for idx, val in enumerate(flows):
+                        if idx >= self.flow_count:
+                            break
+                        if val is None or (isinstance(val, float) and math.isnan(val)):
+                            continue
+                        self.state.flow_t[idx].append(t_rel); self.state.flow_v[idx].append(val)
+                        self._trim_window(self.state.flow_t[idx], self.state.flow_v[idx])
+                        display_val = val
+                        if self.state.smooth_enabled:
+                            display_val = self._avg_tail(list(self.state.flow_v[idx]), self.state.smooth_window)
+                        self.var_flows[idx].set(f"{display_val:.2f} uL/min")
+                        record_payload[f"flow{idx+1}"] = f"{val:.6g}"
+                        updated = True
+
+                    if temp_val is not None and not (isinstance(temp_val, float) and math.isnan(temp_val)):
+                        self.var_temp.set(f"{temp_val:.2f} °C")
+                        record_payload["tempC"] = f"{temp_val:.6g}"
+
+                    if self.state.recording and len(record_payload) > 1:
+                        self.state.record_q.put(record_payload)
+
+                elif isinstance(mtype, str) and mtype.startswith("pressure"):
                     try:
                         idx = int(mtype.replace("pressure", "")) - 1
                     except ValueError:
@@ -450,7 +501,8 @@ class BioreactorApp(tk.Tk):
         except queue.Empty:
             pass
 
-        if updated:
+        refresh_interval = 1.0 / PLOT_REFRESH_HZ
+        if updated and (t_now - self.last_plot_draw) >= refresh_interval:
             def series(tdeque, vdeque, do_smooth: bool):
                 t = list(tdeque); v = list(vdeque)
                 if do_smooth and self.state.smooth_enabled:
@@ -473,6 +525,7 @@ class BioreactorApp(tk.Tk):
 
             for canvas in self.plot_canvases:
                 canvas.draw_idle()
+            self.last_plot_draw = t_now
 
         self.after(50, self.drain_queue)
 
