@@ -1,22 +1,19 @@
 import threading, time, queue
 
 TOKENS = {
-    "pressure1:": "pressure1",
-    "pressure2:": "pressure2",
-    "flow1:": "flow1",
-    "flow2:": "flow2",
+    **{f"pressure{i}:": f"pressure{i}" for i in range(1, 7)},
+    **{f"flow{i}:": f"flow{i}" for i in range(1, 7)},
     "temperature1:": "temp1",
-    "temperature2:": "temp2",
-    "pressure:": "pressure",
-    "flow:": "flow",
 }
 
 class SerialWorker(threading.Thread):
-    def __init__(self, ser, out_queue: queue.Queue, stop_event: threading.Event, name: str = "SerialWorker"):
+    def __init__(self, ser, out_queue: queue.Queue, stop_event: threading.Event, pressure_count: int = 6, flow_count: int = 6, name: str = "SerialWorker"):
         super().__init__(daemon=True, name=name)
         self.ser = ser
         self.q = out_queue
         self.stop_event = stop_event
+        self.pressure_count = pressure_count
+        self.flow_count = flow_count
 
     def run(self):
         while not self.stop_event.is_set():
@@ -31,6 +28,30 @@ class SerialWorker(threading.Thread):
                     if not line:
                         continue
                     low = line.lower()
+                    if low.startswith("data:"):
+                        payload = line.split(":", 1)[1].strip()
+                        parts = [p.strip() for p in payload.split(",") if p.strip() != ""]
+                        values = []
+                        for part in parts:
+                            try:
+                                values.append(float(part))
+                            except Exception:
+                                values.append(float("nan"))
+                        expected = self.flow_count + self.pressure_count
+                        if len(values) >= expected:
+                            flows = values[:self.flow_count]
+                            pressures = values[self.flow_count:self.flow_count + self.pressure_count]
+                            temp_val = values[expected] if len(values) > expected else None
+                            self.q.put({
+                                "type": "window",
+                                "flows": flows,
+                                "pressures": pressures,
+                                "temp": temp_val,
+                                "t": t,
+                            })
+                        else:
+                            self.q.put({"type": "log", "value": line, "t": t})
+                        continue
                     if low.startswith("temperature") and not low.startswith("temperature1:"):
                         continue
                     handled = False

@@ -4,21 +4,32 @@
 // GND → GND
 // TX → Arduino pin 19 (RX1)
 // RX → Arduino pin 18 (TX1)
-// ======= HX711 Pressure Sensor 1 wiring =======
-// DAT → Arduino pin A0
-// CLK → Arduino pin A1
+// ======= HX711 Pressure Sensors wiring (paired with Flow sensors) =======
+// Pressure 1 (paired with Flow 1)
+//   DAT → Arduino pin A0
+//   CLK → Arduino pin A1
+// Pressure 2 (paired with Flow 2)
+//   DAT → Arduino pin A3
+//   CLK → Arduino pin A4
+// Pressure 3 (paired with Flow 3)
+//   DAT → Arduino pin A6
+//   CLK → Arduino pin A7
+// Pressure 4 (paired with Flow 4)
+//   DAT → Arduino pin A9
+//   CLK → Arduino pin A10
+// Pressure 5 (paired with Flow 5)
+//   DAT → Arduino pin A12
+//   CLK → Arduino pin A13
+// Pressure 6 (paired with Flow 6)
+//   DAT → Arduino pin A14
+//   CLK → Arduino pin A15
 // GND → GND
-// VCC+VDD → 3.3 V  
-// ======= HX711 Pressure Sensor 2 wiring =======
-// DAT → Arduino pin A3
-// CLK → Arduino pin A4
-// GND → GND
-// VCC+VDD → 3.3 V  
-// ===== Stepper Motor wiring ======
-// STEP → Arduino pin 49
-// DIR  → Arduino pin 51
-// EN   → Arduino pin 53
-// GND → GND (STEP-:DIR-:EN-)
+// VCC+VDD → 3.3 V
+// ===== Stepper Motor wiring (TB6600) ======
+// Actuator 1: STEP+ → 49, DIR+ → 51, EN+ → 53
+// Actuator 2: STEP+ → 46, DIR+ → 48, EN+ → 50
+// Actuator 3: STEP+ → 40, DIR+ → 42, EN+ → 44
+// STEP-, DIR-, EN- → GND
 // ======= Flow Sensor 1 wiring =======
 // SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
 // Pin 1 (IRQn)         →	  Not connected       (Optional interrupt / address-change pin)
@@ -35,6 +46,47 @@
 // Pin 4 (GND)          →	  Arduino GND          (Ground)
 // Pin 5 (SCL)          →	  I2C Expander SC1     (I²C clock)
 // Pin 6 (N/A)          →	  Not connected        (Nonfunctional)
+// ======= Flow Sensor 3 wiring =======
+// SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
+// Pin 1 (IRQn)         →	  Not connected        (Optional interrupt / address-change pin)
+// Pin 2 (SDA)          →	  I2C Expander SD2     (I²C data (bidirectional)
+// Pin 3 (VDD	Supply)   →	  Arduino 3.3 V        (VDD	Supply)
+// Pin 4 (GND)          →	  Arduino GND          (Ground)
+// Pin 5 (SCL)          →	  I2C Expander SC2     (I²C clock)
+// Pin 6 (N/A)          →	  Not connected        (Nonfunctional)
+// ======= Flow Sensor 4 wiring =======
+// SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
+// Pin 1 (IRQn)         →	  Not connected        (Optional interrupt / address-change pin)
+// Pin 2 (SDA)          →	  I2C Expander SD3     (I²C data (bidirectional)
+// Pin 3 (VDD	Supply)   →	  Arduino 3.3 V        (VDD	Supply)
+// Pin 4 (GND)          →	  Arduino GND          (Ground)
+// Pin 5 (SCL)          →	  I2C Expander SC3     (I²C clock)
+// Pin 6 (N/A)          →	  Not connected        (Nonfunctional)
+// ======= Flow Sensor 5 wiring =======
+// SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
+// Pin 1 (IRQn)         →	  Not connected        (Optional interrupt / address-change pin)
+// Pin 2 (SDA)          →	  I2C Expander SD4     (I²C data (bidirectional)
+// Pin 3 (VDD	Supply)   →	  Arduino 3.3 V        (VDD	Supply)
+// Pin 4 (GND)          →	  Arduino GND          (Ground)
+// Pin 5 (SCL)          →	  I2C Expander SC4     (I²C clock)
+// Pin 6 (N/A)          →	  Not connected        (Nonfunctional)
+// ======= Flow Sensor 6 wiring =======
+// SLF3S-0600F Liquid Flow Sensor pin out left to right when looking at face with pins visible (1-6)
+// Pin 1 (IRQn)         →	  Not connected        (Optional interrupt / address-change pin)
+// Pin 2 (SDA)          →	  I2C Expander SD5     (I²C data (bidirectional)
+// Pin 3 (VDD	Supply)   →	  Arduino 3.3 V        (VDD	Supply)
+// Pin 4 (GND)          →	  Arduino GND          (Ground)
+// Pin 5 (SCL)          →	  I2C Expander SC5     (I²C clock)
+// Pin 6 (N/A)          →	  Not connected        (Nonfunctional)
+// ======= I2C Expander =======
+// VIN     →    Arduino 3.3 V
+// GND     →    GND
+// SDA	   →    Arduino pin 20
+// SCL     →    Arduino pin 21
+// A0      →    GND -|
+// A1      →    GND -|----This makes address 0x70 (this is defauls so can be left not connected)
+// A2      →    GND -|
+
 // ---------------------------------------------------------------------------
 
 
@@ -44,74 +96,56 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include "Wire.h"
-#include "HX711.h"
-
-// ---- Flow Sensor via TCA9548A (SLF3x raw I2C) ----
+// ---- Flow Sensor via TCA9543A (SLF3x raw I2C) ----
+#include <math.h>
 #include "sensirion-lf.h"
 #define MULTIPLEX_ADDR 0x70   // address for multiplexer
 #define SENSOR_ADDR 0x08      // I2C address for SLF3x sensors
 
-unsigned long lastFlowRead = 0;
-const unsigned long flowInterval = 100;   // default = 100 ms
-float current_flow = 0.0;
-float current_temp = 0.0;
+float flowReadings[8] = {NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN};
+float windowTempC = NAN;
 
 // Scale factors from SLF3S-0600F datasheet:
 const float flowScaleFactor = 10.0;    // Flow Scale Factor: raw/10 = mL/min
 const float tempScaleFactor = 200.0;   // Temperature Scale Factor: raw/200 = °C
 
-// Print throttling (avoid serial congestion)
-unsigned long lastPrint_ms = 0;
-const uint16_t PRINT_PERIOD_MS = 50;   // ~20 Hz max
-
-// Flow staggering
-const uint16_t FLOW_PERIOD_MS  = 100;  // same as flowInterval (10 Hz window)
-const uint16_t FLOW_STAGGER_MS = 50;   // Flow2 mid-window
+// Flow/pressure cycle window (read all channels per window)
+const uint16_t FLOW_PERIOD_MS  = 100;  // 10 Hz window
 
 unsigned long now = 0;
-float flow = 0.0;
-int activeChannels = 0;
 uint8_t status = 0;
 
 uint8_t flowChannels[8];
 uint8_t numFlowChannels = 0;
 
 // ========================= Stepper Motor Setup =========================
-// Stepper motor pin declarations
-#define stp 49
-#define dir 51
-#define EN 53
+const uint8_t ACTUATOR_COUNT = 3;
+const uint8_t STEP_PINS[ACTUATOR_COUNT] = {49, 41, 33};
+const uint8_t DIR_PINS[ACTUATOR_COUNT]  = {51, 43, 35};
+const uint8_t EN_PINS[ACTUATOR_COUNT]   = {53, 45, 37};
+const uint16_t TIMER_BASE_US = 50;
+const uint8_t DRIVER_ON = LOW;
+const uint8_t DRIVER_OFF = HIGH;
 
 // Declare motor control variables
-char user_input;
-int x;
-int y;
-int state;
-bool stopMotion = false;
-bool continuousMove = false;
-bool direction = HIGH;    // Forward = HIGH (per your convention)
-float bpm = 30;           // initial default bpm
-int speed = 100;          // (legacy) microseconds for 1 step (not used by ISR now)
-float speed_mm_s = 0.0;
 int steps_in_mm = 1600;           // 1600 steps = 1 mm (your actuator)
-int steps_to_move = 1600 / 4;     // default 0.25 mm pulse
-
-volatile bool pulse_cycle_enable = false;   // when true, we keep pulsing until Stop
-bool pulse_forward_phase = true;            // next leg direction: true=forward(HIGH), false=backward(LOW)
-uint32_t pulse_steps_cached = 0;            // cache of steps_to_move at the time Pulse started
+int steps_to_move[ACTUATOR_COUNT] = {1600 / 4, 1600 / 4, 1600 / 4};   // default 0.25 mm pulse
+float bpm[ACTUATOR_COUNT] = {30, 30, 30};
+float speed_mm_s[ACTUATOR_COUNT] = {0.0, 0.0, 0.0};
+bool pulse_cycle_enable[ACTUATOR_COUNT] = {false, false, false};
+bool pulse_forward_phase[ACTUATOR_COUNT] = {true, true, true};
+uint32_t pulse_steps_cached[ACTUATOR_COUNT] = {0, 0, 0};
 
 // ========================= Pressure Sensor Setup =========================
 #include "HX711.h"
-HX711 pressureSensor1;
-HX711 pressureSensor2;
+const uint8_t PRESSURE_COUNT = 6;
+HX711 pressureSensors[PRESSURE_COUNT];
+const uint8_t PRESSURE_DATA_PINS[PRESSURE_COUNT] = {A0, A3, A6, A9, A12, A14};
+const uint8_t PRESSURE_CLK_PINS[PRESSURE_COUNT]  = {A1, A4, A7, A10, A13, A15};
 const float excitationVoltage = 3.3;
 const float sensitivity = 0.197;    // Sensor sensitivity in mV/psi per Volt excitation (datasheet = 0.2584)
-float offset1 = 0.0;
-float offset2 = 0.0;
-
-// Timer variables for pressure reading
-unsigned long previousMillis = 0;
-const long pressinterval = 100; // 0.1 second sampling interval
+float offsets[PRESSURE_COUNT] = {0, 0, 0, 0, 0, 0};
+float pressureReadings[PRESSURE_COUNT] = {NAN, NAN, NAN, NAN, NAN, NAN};
 
 // ========================= pH Sensor Setup =========================
 //#include <Ezo_uart.h>
@@ -127,98 +161,103 @@ const long pressinterval = 100; // 0.1 second sampling interval
 #include <avr/interrupt.h>
 #include <util/atomic.h>
 
-volatile bool      step_enable     = false;    // ISR active
-volatile bool      step_pulse_mode = false;    // false=continuous, true=limited steps
-volatile uint32_t  step_target     = 0;        // rising edges to emit in pulse mode
-volatile uint32_t  step_count      = 0;
-volatile uint16_t  ocr1a_reload    = 320;      // compare value (sets step timing)
-
-// We toggle STEP on every ISR to get ~5–10 µs pulse width at motor speeds used.
-// Desired time between rising edges = us_per_step.
-// Because we toggle high/low each ISR, timer reload is HALF of us_per_step.
-static inline void timer1_set_reload_us(uint32_t us_half_period) {
-  // 16 MHz clock, prescaler 8 => 0.5 µs per tick; OCR1A = us/0.5 - 1
-  uint32_t ticks = us_half_period * 2;
-  if (ticks < 2) ticks = 2; // guard
-  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
-    ocr1a_reload = (uint16_t)(ticks - 1);
-    OCR1A = ocr1a_reload;
-  }
-}
+volatile bool      step_enable[ACTUATOR_COUNT] = {false, false, false};
+volatile bool      step_pulse_mode[ACTUATOR_COUNT] = {false, false, false};
+volatile uint32_t  step_target[ACTUATOR_COUNT] = {0, 0, 0};
+volatile uint32_t  step_count[ACTUATOR_COUNT] = {0, 0, 0};
+volatile uint16_t  step_half_ticks[ACTUATOR_COUNT] = {1, 1, 1};
+volatile uint16_t  step_tick_countdown[ACTUATOR_COUNT] = {1, 1, 1};
+volatile bool      step_state[ACTUATOR_COUNT] = {false, false, false};
 
 void motor_timer_init() {
-  pinMode(stp, OUTPUT);
-  pinMode(dir, OUTPUT);
-  pinMode(EN,  OUTPUT);
-  digitalWrite(EN, HIGH);     // disabled initially
-  digitalWrite(dir, HIGH);    // Forward default
+  for (uint8_t i = 0; i < ACTUATOR_COUNT; ++i) {
+    pinMode(STEP_PINS[i], OUTPUT);
+    pinMode(DIR_PINS[i], OUTPUT);
+    pinMode(EN_PINS[i], OUTPUT);
+    digitalWrite(EN_PINS[i], DRIVER_ON);
+    digitalWrite(DIR_PINS[i], DRIVER_ON);
+    digitalWrite(STEP_PINS[i], DRIVER_OFF);
+  }
 
-  // Timer1 CTC, prescaler 8
+  // Timer1 CTC, prescaler 8 => 0.5 µs per tick
   TCCR1A = 0;
   TCCR1B = _BV(WGM12) | _BV(CS11);
-  OCR1A  = ocr1a_reload;
+  OCR1A  = (uint16_t)(TIMER_BASE_US * 2 - 1);
   TIMSK1 = _BV(OCIE1A);       // enable compare match A interrupt
 }
 
 ISR(TIMER1_COMPA_vect) {
-  if (!step_enable) return;
-
-  // Toggle STEP: count only on rising edges
-  static bool step_state = false;
-  if (!step_state) {
-    digitalWrite(stp, HIGH);   // rising edge
-    step_state = true;
-    step_count++;
-    if (step_pulse_mode && step_count >= step_target) {
-      step_enable = false;     // stop after target
+  for (uint8_t i = 0; i < ACTUATOR_COUNT; ++i) {
+    if (!step_enable[i]) continue;
+    if (step_tick_countdown[i] > 0) {
+      step_tick_countdown[i]--;
+      continue;
     }
-  } else {
-    digitalWrite(stp, LOW);    // falling edge
-    step_state = false;
+    if (!step_state[i]) {
+      digitalWrite(STEP_PINS[i], DRIVER_ON);
+      step_state[i] = true;
+      step_count[i]++;
+      if (step_pulse_mode[i] && step_count[i] >= step_target[i]) {
+        step_enable[i] = false;
+      }
+    } else {
+      digitalWrite(STEP_PINS[i], DRIVER_OFF);
+      step_state[i] = false;
+    }
+    step_tick_countdown[i] = step_half_ticks[i];
   }
 }
 
-void motor_set_interval_us(uint32_t us_per_step) {
+void motor_set_interval_us(uint8_t actuator, uint32_t us_per_step) {
   if (us_per_step < 4) us_per_step = 4;       // guard
-  timer1_set_reload_us(us_per_step / 2);      // half period (toggle high/low)
-}
-
-void motor_start_continuous(bool dir_cw) {
-  digitalWrite(EN, LOW);
-  digitalWrite(dir, dir_cw ? HIGH : LOW);
+  uint32_t half_period = us_per_step / 2;
+  uint32_t ticks = half_period / TIMER_BASE_US;
+  if (ticks < 1) ticks = 1;
+  if (ticks > 65535) ticks = 65535;
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
-    step_pulse_mode = false;
-    step_count = 0;
-    step_enable = true;
+    step_half_ticks[actuator] = (uint16_t)ticks;
+    step_tick_countdown[actuator] = step_half_ticks[actuator];
   }
 }
 
-void motor_start_pulse(bool dir_cw, uint32_t steps) {
-  digitalWrite(EN, LOW);
-  digitalWrite(dir, dir_cw ? HIGH : LOW);
+void motor_start_continuous(uint8_t actuator, bool dir_cw) {
+  digitalWrite(EN_PINS[actuator], DRIVER_ON);
+  digitalWrite(DIR_PINS[actuator], dir_cw ? DRIVER_ON : DRIVER_OFF);
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
-    step_pulse_mode = true;
-    step_target = steps;
-    step_count  = 0;
-    step_enable = true;
+    step_pulse_mode[actuator] = false;
+    step_count[actuator] = 0;
+    step_enable[actuator] = true;
+    step_tick_countdown[actuator] = step_half_ticks[actuator];
   }
 }
 
-void motor_stop() {
-  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { step_enable = false; }
-  digitalWrite(EN, HIGH);
+void motor_start_pulse(uint8_t actuator, bool dir_cw, uint32_t steps) {
+  digitalWrite(EN_PINS[actuator], DRIVER_ON);
+  digitalWrite(DIR_PINS[actuator], dir_cw ? DRIVER_ON : DRIVER_OFF);
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    step_pulse_mode[actuator] = true;
+    step_target[actuator] = steps;
+    step_count[actuator]  = 0;
+    step_enable[actuator] = true;
+    step_tick_countdown[actuator] = step_half_ticks[actuator];
+  }
+}
+
+void motor_stop(uint8_t actuator) {
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { step_enable[actuator] = false; }
+  digitalWrite(EN_PINS[actuator], DRIVER_OFF);
 }
 
 void pulseCycleTick() {
-  if (!pulse_cycle_enable) return;
-
-  // If ISR is idle, start the next leg
-  if (!step_enable) {
-    if (pulse_steps_cached == 0) {
-      pulse_steps_cached = (uint32_t)steps_to_move;   // capture current pulse width
+  for (uint8_t i = 0; i < ACTUATOR_COUNT; ++i) {
+    if (!pulse_cycle_enable[i]) continue;
+    if (!step_enable[i]) {
+      if (pulse_steps_cached[i] == 0) {
+        pulse_steps_cached[i] = (uint32_t)steps_to_move[i];
+      }
+      motor_start_pulse(i, pulse_forward_phase[i], pulse_steps_cached[i]);
+      pulse_forward_phase[i] = !pulse_forward_phase[i];
     }
-    motor_start_pulse(pulse_forward_phase, pulse_steps_cached);
-    pulse_forward_phase = !pulse_forward_phase;       // alternate direction each leg
   }
 }
 
@@ -229,6 +268,8 @@ void pulseCycleTick() {
 
 enum CmdState : uint8_t { CP_IDLE=0, CP_READING_D, CP_READING_H };
 CmdState cp_state = CP_IDLE;
+uint8_t cp_actuator = 0;
+bool cp_actuator_pending = false;
 
 char numBuf[24];
 uint8_t numLen = 0;
@@ -236,41 +277,48 @@ unsigned long lastDigitMs = 0;
 const unsigned long NUM_TIMEOUT_MS = 40;   // small idle timeout to finish numeric reads
 
 // Helpers reused from v8
-static void applyDistance(float mm) {
-  steps_to_move = (int)(mm * steps_in_mm);
-  Serial.print("Pulse width set to ");
+static void updateActuatorTiming(uint8_t actuator) {
+  float steps_per_beat = 2.0f * steps_to_move[actuator];
+  float step_rate = (bpm[actuator] * steps_per_beat) / 60.0f;   // steps/sec
+  if (step_rate < 1.0f) step_rate = 1.0f;
+  uint32_t us_per_step = (uint32_t)(1000000.0f / step_rate);
+  motor_set_interval_us(actuator, us_per_step);
+  speed_mm_s[actuator] = (step_rate / (float)steps_in_mm);
+}
+
+static void applyDistance(uint8_t actuator, float mm) {
+  steps_to_move[actuator] = (int)(mm * steps_in_mm);
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" pulse width set to ");
   Serial.print(mm, 3);
   Serial.println(" mm");
 
   // Recompute speed from current BPM
-  float steps_per_beat = 2.0f * steps_to_move;
-  float step_rate = (bpm * steps_per_beat) / 60.0f;   // steps/sec
-  if (step_rate < 1.0f) step_rate = 1.0f;
-  uint32_t us_per_step = (uint32_t)(1000000.0f / step_rate);
-  motor_set_interval_us(us_per_step);
-
-  speed_mm_s = (step_rate / (float)steps_in_mm);
-  Serial.print("Speed set to ");
-  Serial.print(speed_mm_s, 2);
+  updateActuatorTiming(actuator);
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" speed set to ");
+  Serial.print(speed_mm_s[actuator], 2);
   Serial.println(" mm/s");
-  Serial.print("BPM: ");
-  Serial.println(bpm, 2);
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" BPM: ");
+  Serial.println(bpm[actuator], 2);
 }
 
-static void applyBpm(float bpm_in) {
-  bpm = bpm_in;
-  float steps_per_beat = 2.0f * steps_to_move;
-  float step_rate = (bpm * steps_per_beat) / 60.0f;   // steps/sec
-  if (step_rate < 1.0f) step_rate = 1.0f;
-  uint32_t us_per_step = (uint32_t)(1000000.0f / step_rate);
-  motor_set_interval_us(us_per_step);
-
-  speed_mm_s = (step_rate / (float)steps_in_mm);
-  Serial.print("Speed set to ");
-  Serial.print(speed_mm_s, 2);
+static void applyBpm(uint8_t actuator, float bpm_in) {
+  bpm[actuator] = bpm_in;
+  updateActuatorTiming(actuator);
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" speed set to ");
+  Serial.print(speed_mm_s[actuator], 2);
   Serial.println(" mm/s");
-  Serial.print("BPM: ");
-  Serial.println(bpm, 2);
+  Serial.print("Actuator ");
+  Serial.print(actuator + 1);
+  Serial.print(" BPM: ");
+  Serial.println(bpm[actuator], 2);
 }
 
 static inline bool isNumChar(char c) {
@@ -284,8 +332,8 @@ static void finishNumberIfAny() {
   numBuf[numLen] = 0;
   float v = atof(numBuf);
 
-  if (cp_state == CP_READING_D)      applyDistance(v);
-  else if (cp_state == CP_READING_H) applyBpm(v);
+  if (cp_state == CP_READING_D)      applyDistance(cp_actuator, v);
+  else if (cp_state == CP_READING_H) applyBpm(cp_actuator, v);
 
   cp_state = CP_IDLE;
   numLen = 0;
@@ -309,6 +357,16 @@ void pollSerialCommands() {
       continue;
     }
 
+    if (cp_actuator_pending) {
+      if (c >= '1' && c <= '3') {
+        cp_actuator = (uint8_t)(c - '1');
+      } else {
+        cp_actuator = 0;
+      }
+      cp_actuator_pending = false;
+      continue;
+    }
+
     // If reading a number, accept valid numeric characters; finish on space/comma/tab.
     if (cp_state == CP_READING_D || cp_state == CP_READING_H) {
       if (isNumChar(c)) {
@@ -316,7 +374,7 @@ void pollSerialCommands() {
         lastDigitMs = millis();
       } else if (c==' ' || c=='\t' || c==',') {
         finishNumberIfAny();
-      } else if (c=='F' || c=='B' || c=='S' || c=='C' || c=='H' || c=='D') {
+      } else if (c=='F' || c=='B' || c=='S' || c=='C' || c=='H' || c=='D' || c=='A' || c=='a') {
         // New command arrived without a newline — finalize previous, then handle new
         finishNumberIfAny();
         // fall through to handle the new command char immediately
@@ -327,29 +385,38 @@ void pollSerialCommands() {
 
     // If idle (or after finishing), handle new commands immediately.
     if (cp_state == CP_IDLE) {
+      if (c=='A' || c=='a') {
+        cp_actuator_pending = true;
+        continue;
+      }
       if (c=='F' || c=='f') {
-        pulse_cycle_enable = false;              // leaving Pulse mode
-        motor_start_continuous(true);            // Forward (DIR HIGH)
+        pulse_cycle_enable[cp_actuator] = false;              // leaving Pulse mode
+        motor_start_continuous(cp_actuator, true);            // Forward (DIR HIGH)
       } else if (c=='B' || c=='b') {
-        pulse_cycle_enable = false;
-        motor_start_continuous(false);           // Backward (DIR LOW)
+        pulse_cycle_enable[cp_actuator] = false;
+        motor_start_continuous(cp_actuator, false);           // Backward (DIR LOW)
       } else if (c=='S' || c=='s') {
-        pulse_cycle_enable = false;              // stop continuous pulsing
-        motor_stop();
+        pulse_cycle_enable[cp_actuator] = false;              // stop continuous pulsing
+        motor_stop(cp_actuator);
       } else if (c=='C' || c=='c') {
         // Enter (or re-enter) continuous Pulse mode.
         // We do NOT block; the state machine will run legs back-to-back.
-        pulse_steps_cached = (uint32_t)steps_to_move;  // snapshot current distance
-        pulse_forward_phase = true;                    // start with forward leg
-        pulse_cycle_enable = true;
+        pulse_steps_cached[cp_actuator] = (uint32_t)steps_to_move[cp_actuator];  // snapshot current distance
+        pulse_forward_phase[cp_actuator] = true;                    // start with forward leg
+        pulse_cycle_enable[cp_actuator] = true;
+        Serial.print("Actuator ");
+        Serial.print(cp_actuator + 1);
+        Serial.println(" pulse mode active");
 
         // If motor is idle right now, kick off the first leg immediately.
-        if (!step_enable) {
-          motor_start_pulse(true, pulse_steps_cached);
+        if (!step_enable[cp_actuator]) {
+          motor_start_pulse(cp_actuator, true, pulse_steps_cached[cp_actuator]);
         }
       } else if (c=='D' || c=='d') {
+        cp_actuator = min(cp_actuator, (uint8_t)(ACTUATOR_COUNT - 1));
         cp_state = CP_READING_D; numLen = 0; lastDigitMs = millis();
       } else if (c=='H' || c=='h') {
+        cp_actuator = min(cp_actuator, (uint8_t)(ACTUATOR_COUNT - 1));
         cp_state = CP_READING_H; numLen = 0; lastDigitMs = millis();
       } else {
         // ignore other chars
@@ -413,9 +480,9 @@ void initializeFlowSensors() {
   }
 }
 
-//read a single channel (logicalIndex = 0 → Flow1, 1 → Flow2)
-void readFlowChannelIndex(uint8_t logicalIndex) {
-  if (logicalIndex >= numFlowChannels) return;
+//read a single channel (logicalIndex = 0 → Flow1, 1 → Flow2, ...)
+bool readFlowChannelIndex(uint8_t logicalIndex, float &flow_out, float &temp_out) {
+  if (logicalIndex >= numFlowChannels) return false;
   uint8_t ch = flowChannels[logicalIndex];
   I2CSelect(ch);
   delayMicroseconds(300); // short settle after mux switch
@@ -424,107 +491,106 @@ void readFlowChannelIndex(uint8_t logicalIndex) {
   Wire.requestFrom(SENSOR_ADDR, 6);
   if (Wire.available() < 6) {
     while (Wire.available()) Wire.read();
-    return;
+    return false;
   }
 
   int16_t raw_flow = (Wire.read() << 8) | Wire.read(); (void)Wire.read(); // discard CRC
   int16_t raw_temp = (Wire.read() << 8) | Wire.read(); (void)Wire.read(); // discard CRC
 
-  current_flow = (float)raw_flow / flowScaleFactor;   // uL/min
-  current_temp = (float)raw_temp / tempScaleFactor;   // °C
+  flow_out = (float)raw_flow / flowScaleFactor;   // uL/min
+  temp_out = (float)raw_temp / tempScaleFactor;   // °C
+  return true;
+}
 
-  // Throttle prints
-  unsigned long nowp = millis();
-  if (nowp - lastPrint_ms >= PRINT_PERIOD_MS) {
-    if (logicalIndex == 0) {
-      Serial.print("Flow1:");
-      Serial.println(current_flow, 3); // uL/min
-      Serial.print("Temperature1:");
-      Serial.println(current_temp, 3);
-    } else if (logicalIndex == 1) {
-      Serial.print("Flow2:");
-      Serial.println(current_flow, 3);
-      // Note: Python side ignores Temperature2 (filtered in serial_worker)
-      Serial.print("Temperature2:");
-      Serial.println(current_temp, 3);
+void readPressureSamples(float *out_pressures) {
+  for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
+    if (pressureSensors[i].is_ready()) {
+      long rawData = pressureSensors[i].read() - offsets[i];
+      float voltage = (rawData * excitationVoltage) / (16777216.0 * 128);
+      float pressurePsi = (voltage * 1000) / (sensitivity * excitationVoltage);
+      out_pressures[i] = pressurePsi * 51.7149;
+    } else {
+      out_pressures[i] = NAN;
     }
-    lastPrint_ms = nowp;
   }
 }
 
-// Wrapper to run flow timing inside main loop (stagger Flow1/Flow2)
-void flowTiming() {
+void readFlowSamples(float *out_flows, float &temp_out) {
+  temp_out = NAN;
+  for (uint8_t flowIndex = 0; flowIndex < numFlowChannels; ++flowIndex) {
+    float flow_val = NAN;
+    float temp_val = NAN;
+    if (readFlowChannelIndex(flowIndex, flow_val, temp_val)) {
+      if (isnan(temp_out)) {
+        temp_out = temp_val;
+      }
+    }
+    out_flows[flowIndex] = flow_val;
+  }
+}
+
+void printWindowData(const float *flows, uint8_t flowCount, const float *pressures, uint8_t pressureCount, float tempC) {
+  Serial.print("DATA:");
+  bool first = true;
+  for (uint8_t i = 0; i < flowCount; ++i) {
+    if (!first) Serial.print(",");
+    Serial.print(flows[i], 3);
+    first = false;
+  }
+  for (uint8_t i = 0; i < pressureCount; ++i) {
+    if (!first) Serial.print(",");
+    Serial.print(pressures[i], 3);
+    first = false;
+  }
+  if (!isnan(tempC)) {
+    if (!first) Serial.print(",");
+    Serial.print(tempC, 3);
+  }
+  Serial.println();
+}
+
+// Wrapper to run flow/pressure timing inside main loop (read all flows/pressures per window)
+void sensorWindowTiming() {
   now = millis();
-
-  // Flow1 at start of each 100 ms window
-  if ((now / FLOW_PERIOD_MS) != (lastFlowRead / FLOW_PERIOD_MS)) {
-    readFlowChannelIndex(0);
+  static uint32_t lastWindow = 0;
+  uint32_t window = now / FLOW_PERIOD_MS;
+  if (window != lastWindow) {
+    lastWindow = window;
+    if (numFlowChannels > 0) {
+      readFlowSamples(flowReadings, windowTempC);
+    }
+    readPressureSamples(pressureReadings);
+    printWindowData(flowReadings, numFlowChannels, pressureReadings, PRESSURE_COUNT, windowTempC);
   }
-  // Flow2 midway through the window
-  if ((now % FLOW_PERIOD_MS) >= FLOW_STAGGER_MS &&
-      (lastFlowRead % FLOW_PERIOD_MS) < FLOW_STAGGER_MS) {
-    readFlowChannelIndex(1);
-  }
-
-  lastFlowRead = now;
 }
-
-// ===================== Pressure Sensor Functions =====================
 
 void initializePressureSensor() {
-  pressureSensor1.begin(A0, A1);
-  pressureSensor1.set_gain(128);
-  pressureSensor2.begin(A3, A4);
-  pressureSensor2.set_gain(128);
+  for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
+    pressureSensors[i].begin(PRESSURE_DATA_PINS[i], PRESSURE_CLK_PINS[i]);
+    pressureSensors[i].set_gain(128);
+  }
   delay(500);
-  Serial.println("Set pressure to 0 and push 'Pulse'");
+  Serial.println("Set pressure to 0 and push 'Stop (Arduino)'");
   while (Serial.available() == 0);
   while (Serial.available()) Serial.read(); // flush input
-  pressureSensor1.tare(20);
-  offset1 = (float)pressureSensor1.get_offset();
-  Serial.println("Pressure Sensor 1 intialized.");
-  delay(500);
-  pressureSensor2.tare(20);
-  offset2 = (float)pressureSensor2.get_offset();
-  Serial.println("Pressure Sensor 2 intialized.");
-  delay(500);
-}
-
-void pressureTiming() {
-  unsigned long currentMillis = millis();
-  if (currentMillis - previousMillis >= pressinterval) {
-    previousMillis = currentMillis;
-    readPressure();
+  for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
+    pressureSensors[i].tare(20);
+    offsets[i] = (float)pressureSensors[i].get_offset();
+    Serial.print("Pressure Sensor ");
+    Serial.print(i + 1);
+    Serial.println(" initialized.");
+    delay(500);
   }
 }
-
-void readPressure() {
-  if (pressureSensor1.is_ready()) {
-    long rawData = pressureSensor1.read() - offset1;
-    float voltage = (rawData * excitationVoltage) / (16777216.0 * 128);
-    float pressurePsi = (voltage * 1000) / (sensitivity * excitationVoltage);
-    float pressuremmHg = pressurePsi * 51.7149;
-    Serial.print("Pressure1:");
-    Serial.println(pressuremmHg);
-  }
-  if (pressureSensor2.is_ready()) {
-    long rawData = pressureSensor2.read() - offset2;
-    float voltage = (rawData * excitationVoltage) / (16777216.0 * 128);
-    float pressurePsi = (voltage * 1000) / (sensitivity * excitationVoltage);
-    float pressuremmHg = pressurePsi * 51.7149;
-    Serial.print("Pressure2:");
-    Serial.println(pressuremmHg);
-  }
-}
-
-
 
 // ===================== Stepper Motor Functions =====================
 
 void resetBEDPins() {
-  digitalWrite(stp, LOW);
-  digitalWrite(dir, HIGH);   // Forward default
-  digitalWrite(EN, HIGH);
+  for (uint8_t i = 0; i < ACTUATOR_COUNT; ++i) {
+    digitalWrite(STEP_PINS[i], DRIVER_OFF);
+    digitalWrite(DIR_PINS[i], DRIVER_ON);
+    digitalWrite(EN_PINS[i], DRIVER_OFF);
+  }
 }
 
 // Legacy stepMotor() no longer drives timing; ISR does
@@ -533,51 +599,22 @@ void stepMotor() {
 }
 
 void pulseDistance(float distance_mm) {
-  steps_to_move = distance_mm * steps_in_mm;
-  Serial.print("Pulse width set to ");
-  Serial.print(distance_mm, 3);
-  Serial.println(" mm");
-
-  // Recompute speed from current BPM
-  float steps_per_beat = 2.0f * steps_to_move;
-  float step_rate = (bpm * steps_per_beat) / 60.0f;   // steps/sec
-  if (step_rate < 1.0f) step_rate = 1.0f;
-  uint32_t us_per_step = (uint32_t)(1000000.0f / step_rate);
-  motor_set_interval_us(us_per_step);
-
-  speed_mm_s = (step_rate / (float)steps_in_mm);
-  Serial.print("Speed set to ");
-  Serial.print(speed_mm_s, 2);
-  Serial.println(" mm/s");
-  Serial.print("BPM: ");
-  Serial.println(bpm, 2);
+  applyDistance(0, distance_mm);
 }
 
 void bpmStep(float bpm_in) {
-  bpm = bpm_in;
-  float steps_per_beat = 2.0f * steps_to_move;
-  float step_rate = (bpm * steps_per_beat) / 60.0f;   // steps/sec
-  if (step_rate < 1.0f) step_rate = 1.0f;
-  uint32_t us_per_step = (uint32_t)(1000000.0f / step_rate);
-  motor_set_interval_us(us_per_step);
-
-  speed_mm_s = (step_rate / (float)steps_in_mm);
-  Serial.print("Speed set to ");
-  Serial.print(speed_mm_s, 2);
-  Serial.println(" mm/s");
-  Serial.print("BPM: ");
-  Serial.println(bpm, 2);
+  applyBpm(0, bpm_in);
 }
 
 // Updated: use ISR engine for pulse/continuous control
 void pulseStep() {
   // Forward pulse
-  motor_start_pulse(true, steps_to_move);
-  while (step_enable) { pressureTiming(); flowTiming(); }
+  motor_start_pulse(0, true, steps_to_move[0]);
+  while (step_enable[0]) { sensorWindowTiming(); }
 
   // Backward pulse
-  motor_start_pulse(false, steps_to_move);
-  while (step_enable) { pressureTiming(); flowTiming(); }
+  motor_start_pulse(0, false, steps_to_move[0]);
+  while (step_enable[0]) { sensorWindowTiming(); }
 }
 
 
@@ -585,9 +622,6 @@ void pulseStep() {
 // ========================= SETUP =========================
 void setup() {
   // Stepper motor setup
-  pinMode(stp, OUTPUT);
-  pinMode(dir, OUTPUT);
-  pinMode(EN, OUTPUT);
   resetBEDPins();
 
   Serial.begin(115200);       // Raised baud for more headroom
@@ -598,6 +632,9 @@ void setup() {
   initializeFlowSensors();    // initialize flow sensors
 
   motor_timer_init();         // ISR step engine
+  for (uint8_t i = 0; i < ACTUATOR_COUNT; ++i) {
+    updateActuatorTiming(i);
+  }
 
   // initPHSensor(); // pH sensor initialization
 }
@@ -607,8 +644,7 @@ void setup() {
 // ========================= LOOP =========================
 void loop() {
   // Periodic sensor readings
-  pressureTiming();  // reads and prints pressure every 'pressinterval'
-  flowTiming();      // reads and prints flow (staggered within 100 ms window)
+  sensorWindowTiming();  // reads and prints flow/pressure per window
 
   pulseCycleTick();
 
