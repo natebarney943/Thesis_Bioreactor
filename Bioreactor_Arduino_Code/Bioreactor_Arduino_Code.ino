@@ -591,11 +591,17 @@ void initializePressureSensor() {
   while (Serial.available() == 0);
   while (Serial.available()) Serial.read(); // flush input
   for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
-    pressureSensors[i].tare(20);
-    offsets[i] = (float)pressureSensors[i].get_offset();
-    Serial.print("Pressure Sensor ");
-    Serial.print(i + 1);
-    Serial.println(" initialized.");
+    //pressureSensors[i].tare(20);
+    //offsets[i] = (float)pressureSensors[i].get_offset();
+    if (pressureSensors[i].is_ready()){
+      Serial.print("Pressure Sensor ");
+      Serial.print(i + 1);
+      Serial.println(" initialized.");
+    } else {
+      Serial.print("Pressure Sensor ");
+      Serial.print(i + 1);
+      Serial.println(" not found.");
+    }
     delay(500);
   }
 }
