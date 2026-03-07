@@ -104,6 +104,7 @@
 
 float flowReadings[8] = {NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN};
 float windowTempC = NAN;
+const uint8_t FLOW_GRAPH_COUNT = 6;   // ch0->Flow1 ... ch5->Flow6 in GUI
 
 // Scale factors from SLF3S-0600F datasheet:
 const float flowScaleFactor = 10.0;    // Flow Scale Factor: raw/10 = mL/min
@@ -517,15 +518,26 @@ void readPressureSamples(float *out_pressures) {
 
 void readFlowSamples(float *out_flows, float &temp_out) {
   temp_out = NAN;
+  for (uint8_t i = 0; i < FLOW_GRAPH_COUNT; ++i) {
+    out_flows[i] = NAN;
+  }
+
   for (uint8_t flowIndex = 0; flowIndex < numFlowChannels; ++flowIndex) {
     float flow_val = NAN;
     float temp_val = NAN;
+    uint8_t ch = flowChannels[flowIndex];
+
     if (readFlowChannelIndex(flowIndex, flow_val, temp_val)) {
       if (isnan(temp_out)) {
         temp_out = temp_val;
       }
     }
-    out_flows[flowIndex] = flow_val;
+
+    // Keep GUI mapping fixed by mux channel:
+    // channel 0 -> Flow1, channel 1 -> Flow2, ... channel 5 -> Flow6
+    if (ch < FLOW_GRAPH_COUNT) {
+      out_flows[ch] = flow_val;
+    }
   }
 }
 
@@ -558,9 +570,14 @@ void sensorWindowTiming() {
     lastWindow = window;
     if (numFlowChannels > 0) {
       readFlowSamples(flowReadings, windowTempC);
+    } else {
+      for (uint8_t i = 0; i < FLOW_GRAPH_COUNT; ++i) {
+        flowReadings[i] = NAN;
+      }
+      windowTempC = NAN;
     }
     readPressureSamples(pressureReadings);
-    printWindowData(flowReadings, numFlowChannels, pressureReadings, PRESSURE_COUNT, windowTempC);
+    printWindowData(flowReadings, FLOW_GRAPH_COUNT, pressureReadings, PRESSURE_COUNT, windowTempC);
   }
 }
 
