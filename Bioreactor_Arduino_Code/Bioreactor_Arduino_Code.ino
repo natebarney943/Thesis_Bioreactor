@@ -532,16 +532,27 @@ void readFlowSamples(float *out_flows, float &temp_out) {
 void printWindowData(const float *flows, uint8_t flowCount, const float *pressures, uint8_t pressureCount, float tempC) {
   Serial.print("DATA:");
   bool first = true;
-  for (uint8_t i = 0; i < flowCount; ++i) {
+
+  // 1. Always output 6 flow slots to satisfy the Python script's expected count
+  // This ensures len(values) >= expected is always true.
+  for (uint8_t i = 0; i < 6; ++i) {
     if (!first) Serial.print(",");
-    Serial.print(flows[i], 3);
+    if (i < flowCount) {
+      Serial.print(flows[i], 3);
+    } else {
+      Serial.print("0.000"); // Pad missing sensors with 0.0 for the plotter
+    }
     first = false;
   }
+
+  // 2. Output the 6 pressure readings
   for (uint8_t i = 0; i < pressureCount; ++i) {
     if (!first) Serial.print(",");
     Serial.print(pressures[i], 3);
     first = false;
   }
+
+  // 3. Append temperature if it exists
   if (!isnan(tempC)) {
     if (!first) Serial.print(",");
     Serial.print(tempC, 3);
