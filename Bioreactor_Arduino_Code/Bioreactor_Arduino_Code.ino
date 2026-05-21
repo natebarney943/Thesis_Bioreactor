@@ -768,25 +768,6 @@ void initializePressureSensor() {
   for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
     pressureSensors[i].begin(PRESSURE_DATA_PINS[i], PRESSURE_CLK_PINS[i]);
     pressureSensors[i].set_gain(128);
-  }
-  delay(500);
-  Serial.println("Set pressure to 0 and push 'Stop (Arduino)'");
-  while (Serial.available() == 0);
-  while (Serial.available()) Serial.read(); // flush input
-  for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
-    pressureSensors[i].tare(20);
-    offsets[i] = (float)pressureSensors[i].get_offset();
-    Serial.print("Pressure Sensor ");
-    Serial.print(i + 1);
-    Serial.println(" initialized.");
-    delay(500);
-  }
-}
-
-void initializePressureSensor() {
-  for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
-    pressureSensors[i].begin(PRESSURE_DATA_PINS[i], PRESSURE_CLK_PINS[i]);
-    pressureSensors[i].set_gain(128);
 
   // while (Serial.available()) Serial.read(); // flush input
   // for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
