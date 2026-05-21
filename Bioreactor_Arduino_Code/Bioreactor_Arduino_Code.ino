@@ -764,6 +764,15 @@ void sensorWindowTiming() {
   }
 }
 
+void printPressurePinLabel(uint8_t pin) {
+  if (pin >= A0 && pin <= A15) {
+    Serial.print("A");
+    Serial.print(pin - A0);
+  } else {
+    Serial.print(pin);
+  }
+}
+
 void initializePressureSensor() {
   for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
     pressureSensors[i].begin(PRESSURE_DATA_PINS[i], PRESSURE_CLK_PINS[i]);
@@ -792,15 +801,14 @@ void initializePressureSensor() {
       Serial.println(" initialized");
     } else {
       Serial.print("No Pressure Sensor found on pins DAT=");
-      printPinLabel(PRESSURE_DATA_PINS[i]);
+      printPressurePinLabel(PRESSURE_DATA_PINS[i]);
       Serial.print(", CLK=");
-      printPinLabel(PRESSURE_CLK_PINS[i]);
+      printPressurePinLabel(PRESSURE_CLK_PINS[i]);
       Serial.println();
     }
 
     delay(100);
   }
-
   Serial.println();
 }
 
