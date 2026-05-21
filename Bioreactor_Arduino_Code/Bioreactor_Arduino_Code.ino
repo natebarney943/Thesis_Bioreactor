@@ -143,7 +143,7 @@ HX711 pressureSensors[PRESSURE_COUNT];
 const uint8_t PRESSURE_DATA_PINS[PRESSURE_COUNT] = {A0, A3, A6, A9, A12, A14};
 const uint8_t PRESSURE_CLK_PINS[PRESSURE_COUNT]  = {A1, A4, A7, A10, A13, A15};
 const float excitationVoltage = 3.3;
-const float sensitivity = 0.197;    // Sensor sensitivity in mV/psi per Volt excitation (datasheet = 0.2584)
+const float sensitivity = 0.1885;    // Sensor sensitivity in mV/psi per Volt excitation (datasheet = 0.2584)
 float offsets[PRESSURE_COUNT] = {0, 0, 0, 0, 0, 0};
 float pressureReadings[PRESSURE_COUNT] = {NAN, NAN, NAN, NAN, NAN, NAN};
 
