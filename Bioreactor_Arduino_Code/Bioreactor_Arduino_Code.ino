@@ -266,6 +266,28 @@ void pulseCycleTick() {
 // Replaces any Serial.parseFloat() usage.
 // Accepts: C / F / B / S, and "D <mm>" / "H <bpm>"
 
+void waitForSerialInput(const char* message) {
+  // Clear any old serial input before waiting
+  while (Serial.available() > 0) {
+    Serial.read();
+  }
+
+  Serial.println(message);
+
+  // Block here until something is received over Serial
+  while (Serial.available() == 0) {
+    delay(10);
+  }
+
+  // Give the full message/command time to arrive
+  delay(50);
+
+  // Clear the received input so it does not affect later serial commands
+  while (Serial.available() > 0) {
+    Serial.read();
+  }
+}
+
 enum CmdState : uint8_t { CP_IDLE=0, CP_READING_D, CP_READING_H };
 CmdState cp_state = CP_IDLE;
 uint8_t cp_actuator = 0;
@@ -426,8 +448,175 @@ void pollSerialCommands() {
 }
 
 
+// ===================== I2C Diagnostic Scanner Functions =====================
+
+// Stores the TCA address if one is found.
+// 0 means no TCA was detected.
+byte detectedTCAAddress = 0;
+
+// ---------- Small helper to print I2C addresses cleanly ----------
+void printI2CAddress(byte address) {
+  Serial.print("0x");
+  if (address < 16) Serial.print("0");
+  Serial.print(address, HEX);
+}
+
+// ---------- Checks whether a device responds at a given I2C address ----------
+bool i2cDeviceResponds(byte address) {
+  Wire.beginTransmission(address);
+  byte error = Wire.endTransmission();
+
+  return error == 0;
+}
+
+// ---------- Checks whether address is in normal TCA9548A address range ----------
+bool isTCAAddress(byte address) {
+  return (address >= 0x70 && address <= 0x77);
+}
+
+// ---------- Selects one TCA channel ----------
+bool debugSelectTCAChannel(byte tcaAddress, uint8_t channel) {
+  if (channel > 7) {
+    Serial.println("Invalid TCA channel. Must be 0-7.");
+    return false;
+  }
+
+  Wire.beginTransmission(tcaAddress);
+  Wire.write(1 << channel);
+  byte error = Wire.endTransmission();
+
+  if (error != 0) {
+    Serial.print("Could not select TCA channel ");
+    Serial.print(channel);
+    Serial.print(". Error code: ");
+    Serial.println(error);
+    return false;
+  }
+
+  delay(5);  // small settling time after switching channels
+  return true;
+}
+
+// ---------- Turns off all TCA channels ----------
+void debugDisableAllTCAChannels(byte tcaAddress) {
+  Wire.beginTransmission(tcaAddress);
+  Wire.write(0x00);
+  Wire.endTransmission();
+  delay(5);
+}
+
+// ---------- Scans the main Arduino I2C bus ----------
+byte debugScanMainI2CBus() {
+  byte tcaAddressFound = 0;
+  int deviceCount = 0;
+
+  Serial.println();
+  Serial.println("========== Main I2C Bus Scan ==========");
+
+  for (byte address = 1; address < 127; address++) {
+    if (i2cDeviceResponds(address)) {
+      Serial.print("I2C device found at address ");
+      printI2CAddress(address);
+
+      if (isTCAAddress(address)) {
+        Serial.print("  <-- possible TCA9548A multiplexer");
+        tcaAddressFound = address;
+      }
+
+      Serial.println();
+      deviceCount++;
+    }
+  }
+
+  if (deviceCount == 0) {
+    Serial.println("No I2C devices found on main bus.");
+  } else {
+    Serial.print("Main bus scan complete. Devices found: ");
+    Serial.println(deviceCount);
+  }
+
+  if (tcaAddressFound == 0) {
+    Serial.println("No TCA9548A detected on main bus.");
+  } else {
+    Serial.print("TCA9548A detected at address ");
+    printI2CAddress(tcaAddressFound);
+    Serial.println();
+  }
+
+  Serial.println("=======================================");
+  Serial.println();
+
+  return tcaAddressFound;
+}
+
+// ---------- Scans one selected TCA channel ----------
+int debugScanOneTCAChannel(byte tcaAddress, uint8_t channel) {
+  int deviceCount = 0;
+
+  if (!debugSelectTCAChannel(tcaAddress, channel)) {
+    return 0;
+  }
+
+  Serial.print("Scanning TCA channel ");
+  Serial.print(channel);
+  Serial.println("...");
+
+  for (byte address = 1; address < 127; address++) {
+    // Skip the TCA itself while scanning downstream channels
+    if (address == tcaAddress) continue;
+
+    if (i2cDeviceResponds(address)) {
+      Serial.print("  I2C device found at address ");
+      printI2CAddress(address);
+      Serial.print(" on TCA channel ");
+      Serial.println(channel);
+
+      deviceCount++;
+    }
+  }
+
+  if (deviceCount == 0) {
+    Serial.print("  No I2C devices found on TCA channel ");
+    Serial.println(channel);
+  }
+
+  return deviceCount;
+}
+
+// ---------- Scans all TCA channels ----------
+void debugScanAllTCAChannels(byte tcaAddress) {
+  int totalDevices = 0;
+
+  Serial.println();
+  Serial.println("========== TCA9548A Channel Scan ==========");
+
+  for (uint8_t channel = 0; channel < 8; channel++) {
+    totalDevices += debugScanOneTCAChannel(tcaAddress, channel);
+    delay(100);
+  }
+
+  debugDisableAllTCAChannels(tcaAddress);
+
+  Serial.print("TCA channel scan complete. Downstream devices found: ");
+  Serial.println(totalDevices);
+  Serial.println("===========================================");
+  Serial.println();
+}
+
+// ---------- One function to run the full diagnostic ----------
+void debugRunI2CScan() {
+  detectedTCAAddress = debugScanMainI2CBus();
+
+  if (detectedTCAAddress != 0) {
+    debugScanAllTCAChannels(detectedTCAAddress);
+  } else {
+    Serial.println("No TCA9548A was detected.");
+    Serial.println();
+  }
+}
 
 // ===================== Flow Sensor Functions =====================
+
 
 void I2CSelect(uint8_t channel) {
   if (channel > 7) return;      // limited channels
@@ -463,7 +652,7 @@ void initializeFlowSensors() {
     status = Wire.endTransmission();  // 0 = success
 
     if (status == 0) {
-      Serial.print("  Flow sensor detected on channel ");
+      Serial.print("  SLF3x Flow sensor detected on channel ");
       Serial.println(ch);
       flowChannels[numFlowChannels++] = ch;
     } else {
@@ -594,6 +783,46 @@ void initializePressureSensor() {
   }
 }
 
+void initializePressureSensor() {
+  for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
+    pressureSensors[i].begin(PRESSURE_DATA_PINS[i], PRESSURE_CLK_PINS[i]);
+    pressureSensors[i].set_gain(128);
+
+  // while (Serial.available()) Serial.read(); // flush input
+  // for (uint8_t i = 0; i < PRESSURE_COUNT; ++i) {
+  //   pressureSensors[i].tare(20);
+  //   offsets[i] = (float)pressureSensors[i].get_offset();
+
+    offsets[i] = 0;  // No tare offset is created
+
+    bool sensorFound = false;
+    unsigned long startTime = millis();
+
+    while (millis() - startTime < 500) {
+      if (pressureSensors[i].is_ready()) {
+        sensorFound = true;
+        break;
+      }
+    }
+
+    if (sensorFound) {
+      Serial.print("Pressure Sensor ");
+      Serial.print(i + 1);
+      Serial.println(" initialized");
+    } else {
+      Serial.print("No Pressure Sensor found on pins DAT=");
+      printPinLabel(PRESSURE_DATA_PINS[i]);
+      Serial.print(", CLK=");
+      printPinLabel(PRESSURE_CLK_PINS[i]);
+      Serial.println();
+    }
+
+    delay(100);
+  }
+
+  Serial.println();
+}
+
 // ===================== Stepper Motor Functions =====================
 
 void resetBEDPins() {
@@ -638,6 +867,13 @@ void setup() {
   Serial.begin(115200);       // Raised baud for more headroom
   Wire.begin();
   Wire.setClock(200000);      // 200 kHz I2C
+  
+  delay(1000);
+  waitForSerialInput("Good to see you. Are you ready to begin?");
+
+  debugRunI2CScan();
+
+  waitForSerialInput("Press 'Stop' (Arduino) to initialize sensors");
 
   initializePressureSensor(); // Pressure sensor setup
   initializeFlowSensors();    // initialize flow sensors
