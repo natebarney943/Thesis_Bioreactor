@@ -15,9 +15,23 @@ class SerialWorker(threading.Thread):
         self.pressure_count = pressure_count
         self.flow_count = flow_count
 
+    def _report_status(self, status: str, detail: str = "", consecutive_errors: int = 0):
+        self.q.put({
+            "type": "worker_status",
+            "status": status,
+            "detail": detail,
+            "consecutive_errors": consecutive_errors,
+            "t": time.time(),
+        })
+
     def run(self):
-        while not self.stop_event.is_set():
-            try:
+        consecutive_errors = 0
+        last_reported_error = ""
+        last_error_report_time = 0.0
+        self._report_status("started")
+        try:
+            while not self.stop_event.is_set():
+              try:
                 if self.ser.in_waiting > 0:
                     raw = self.ser.readline()
                     t = time.time()
@@ -69,6 +83,27 @@ class SerialWorker(threading.Thread):
                         self.q.put({"type": "log", "value": line, "t": t})
                 else:
                     time.sleep(0.01)
-            except Exception as e:
-                self.q.put({"type": "log", "value": f"[Serial error] {e}", "t": time.time()})
-                break
+                if consecutive_errors:
+                    self._report_status("recovered", consecutive_errors=consecutive_errors)
+                    consecutive_errors = 0
+                    last_reported_error = ""
+              except Exception as e:
+                if self.stop_event.is_set():
+                    break
+
+                consecutive_errors += 1
+                detail = f"{type(e).__name__}: {e}"
+                now = time.monotonic()
+                # Report immediately, then only when the error changes or every
+                # five seconds so a disconnected cable cannot flood the GUI queue.
+                if detail != last_reported_error or (now - last_error_report_time) >= 5.0:
+                    self._report_status("error", detail, consecutive_errors)
+                    last_reported_error = detail
+                    last_error_report_time = now
+
+                # A transient driver/USB error no longer kills the only reader.
+                # stop_event.wait keeps disconnect/exit responsive during backoff.
+                backoff_s = min(0.1 * (2 ** min(consecutive_errors - 1, 4)), 2.0)
+                self.stop_event.wait(backoff_s)
+        finally:
+            self._report_status("stopped")

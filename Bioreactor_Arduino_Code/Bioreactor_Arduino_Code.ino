@@ -111,12 +111,59 @@ const float tempScaleFactor = 200.0;   // Temperature Scale Factor: raw/200 = °
 
 // Flow/pressure cycle window (read all channels per window)
 const uint16_t FLOW_PERIOD_MS  = 100;  // 10 Hz window
+const uint32_t I2C_TIMEOUT_US = 25000; // Never let a bad sensor hold the loop forever
 
 unsigned long now = 0;
 uint8_t status = 0;
 
 uint8_t flowChannels[8];
 uint8_t numFlowChannels = 0;
+
+void configureI2CBus() {
+  Wire.begin();
+  Wire.setClock(200000);
+  // The AVR Wire implementation resets its TWI peripheral when this expires.
+  Wire.setWireTimeout(I2C_TIMEOUT_US, true);
+  Wire.clearWireTimeoutFlag();
+}
+
+void pulseI2CClockForRecovery() {
+  // Release both lines, then provide up to nine clocks so a slave that stopped
+  // mid-byte has a chance to finish and release SDA.
+  pinMode(SDA, INPUT_PULLUP);
+  pinMode(SCL, INPUT_PULLUP);
+  delayMicroseconds(5);
+  for (uint8_t i = 0; i < 9 && digitalRead(SDA) == LOW; ++i) {
+    pinMode(SCL, OUTPUT);
+    digitalWrite(SCL, LOW);
+    delayMicroseconds(5);
+    pinMode(SCL, INPUT_PULLUP);
+    delayMicroseconds(5);
+  }
+
+  // Generate a STOP condition (SDA low-to-high while SCL is high).
+  pinMode(SDA, OUTPUT);
+  digitalWrite(SDA, LOW);
+  delayMicroseconds(5);
+  pinMode(SCL, INPUT_PULLUP);
+  delayMicroseconds(5);
+  pinMode(SDA, INPUT_PULLUP);
+  delayMicroseconds(5);
+}
+
+bool recoverI2CIfTimedOut(const char *operation) {
+  if (!Wire.getWireTimeoutFlag()) return false;
+
+  Wire.clearWireTimeoutFlag();
+  Serial.print("I2C timeout during ");
+  Serial.print(operation);
+  Serial.println("; recovering bus");
+
+  Wire.end();
+  pulseI2CClockForRecovery();
+  configureI2CBus();
+  return true;
+}
 
 // ========================= Stepper Motor Setup =========================
 const uint8_t ACTUATOR_COUNT = 3;
@@ -465,7 +512,7 @@ void printI2CAddress(byte address) {
 bool i2cDeviceResponds(byte address) {
   Wire.beginTransmission(address);
   byte error = Wire.endTransmission();
-
+  if (recoverI2CIfTimedOut("I2C scan")) return false;
   return error == 0;
 }
 
@@ -485,6 +532,8 @@ bool debugSelectTCAChannel(byte tcaAddress, uint8_t channel) {
   Wire.write(1 << channel);
   byte error = Wire.endTransmission();
 
+  if (recoverI2CIfTimedOut("diagnostic mux select")) return false;
+
   if (error != 0) {
     Serial.print("Could not select TCA channel ");
     Serial.print(channel);
@@ -502,6 +551,7 @@ void debugDisableAllTCAChannels(byte tcaAddress) {
   Wire.beginTransmission(tcaAddress);
   Wire.write(0x00);
   Wire.endTransmission();
+  recoverI2CIfTimedOut("diagnostic mux disable");
   delay(5);
 }
 
@@ -618,17 +668,21 @@ void debugRunI2CScan() {
 // ===================== Flow Sensor Functions =====================
 
 
-void I2CSelect(uint8_t channel) {
-  if (channel > 7) return;      // limited channels
+bool I2CSelect(uint8_t channel) {
+  if (channel > 7) return false;      // limited channels
   Wire.beginTransmission(MULTIPLEX_ADDR);
   Wire.write(1 << channel);     // B0..B7 are CH0..CH7
-  Wire.endTransmission();
+  byte result = Wire.endTransmission();
+  if (recoverI2CIfTimedOut("mux select")) return false;
+  return result == 0;
 }
 
-void resetI2C() {
+bool resetI2C() {
   Wire.beginTransmission(MULTIPLEX_ADDR);
   Wire.write(0x00);             // all channels off to start
-  Wire.endTransmission();
+  byte result = Wire.endTransmission();
+  if (recoverI2CIfTimedOut("mux reset")) return false;
+  return result == 0;
 }
 
 void initializeFlowSensors() {
@@ -637,12 +691,13 @@ void initializeFlowSensors() {
 
   // Probe channels 0..7; add any sensor that ACKs start-continuous command
   for (uint8_t ch = 0; ch < 8; ++ch) {
-    I2CSelect(ch);
+    if (!I2CSelect(ch)) continue;
     delay(5);
 
     Wire.beginTransmission(0x00);   // general call
     Wire.write(0x06);               // soft reset
     Wire.endTransmission();
+    if (recoverI2CIfTimedOut("flow sensor reset")) continue;
     delay(50);
 
     // Start continuous measurement: 0x3608 for SLF3x H2O
@@ -650,6 +705,7 @@ void initializeFlowSensors() {
     Wire.write(0x36);
     Wire.write(0x08);
     status = Wire.endTransmission();  // 0 = success
+    if (recoverI2CIfTimedOut("start flow measurement")) continue;
 
     if (status == 0) {
       Serial.print("  SLF3x Flow sensor detected on channel ");
@@ -673,12 +729,13 @@ void initializeFlowSensors() {
 bool readFlowChannelIndex(uint8_t logicalIndex, float &flow_out, float &temp_out) {
   if (logicalIndex >= numFlowChannels) return false;
   uint8_t ch = flowChannels[logicalIndex];
-  I2CSelect(ch);
+  if (!I2CSelect(ch)) return false;
   delayMicroseconds(300); // short settle after mux switch
 
   // SLF3S-0600F: Flow + CRC + Temp + CRC = 6 bytes
-  Wire.requestFrom(SENSOR_ADDR, 6);
-  if (Wire.available() < 6) {
+  uint8_t received = Wire.requestFrom((uint8_t)SENSOR_ADDR, (uint8_t)6);
+  if (recoverI2CIfTimedOut("flow sensor read")) return false;
+  if (received < 6 || Wire.available() < 6) {
     while (Wire.available()) Wire.read();
     return false;
   }
@@ -854,8 +911,7 @@ void setup() {
   resetBEDPins();
 
   Serial.begin(115200);       // Raised baud for more headroom
-  Wire.begin();
-  Wire.setClock(200000);      // 200 kHz I2C
+  configureI2CBus();
   
   delay(1000);
   waitForSerialInput("Good to see you. Are you ready to begin?");

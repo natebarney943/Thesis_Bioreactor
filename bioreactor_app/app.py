@@ -29,6 +29,7 @@ BAUD_PUMP = 9600
 RECORD_BUCKET_MS = 100  # group events within this window into one CSV row
 RECORDINGS_DIR = "Recordings"
 PLOT_REFRESH_HZ = 10
+DATA_STALE_AFTER_S = 2.0
 
 @dataclass
 class State:
@@ -39,6 +40,8 @@ class State:
     q: queue.Queue = field(default_factory=queue.Queue)
     stop_event: threading.Event = field(default_factory=threading.Event)
     worker: Optional[SerialWorker] = None
+    last_data_monotonic: float = 0.0
+    last_worker_error: str = ""
 
     recording: bool = False
     record_q: queue.Queue = field(default_factory=queue.Queue)
@@ -81,6 +84,8 @@ class BioreactorApp(tk.Tk):
         ttk.Button(top, text="Connect Arduino", command=self.connect_arduino).grid(row=0, column=2, sticky=tk.W, padx=4)
         ttk.Button(top, text="Disconnect Arduino", command=self.disconnect_arduino).grid(row=0, column=3, sticky=tk.W, padx=4)
         ttk.Button(top, text="Refresh Ports", command=self.refresh_ports).grid(row=0, column=4, sticky=tk.W, padx=4)
+        self.var_arduino_status = tk.StringVar(value="Arduino: Disconnected")
+        ttk.Label(top, textvariable=self.var_arduino_status).grid(row=0, column=5, sticky=tk.W, padx=(12, 4))
 
         ttk.Label(top, text="Pump Port:").grid(row=1, column=0, sticky=tk.W, padx=4, pady=(4,0))
         self.pump_combo = ttk.Combobox(top, state="readonly", width=22, values=[])
@@ -237,8 +242,12 @@ class BioreactorApp(tk.Tk):
         port = self.arduino_combo.get().strip()
         if not port: messagebox.showwarning("Select Port", "Please select an Arduino COM port."); return
         try:
+            if self.state.arduino_ser or (self.state.worker and self.state.worker.is_alive()):
+                self.disconnect_arduino()
             self.state.arduino_ser = serial.Serial(port, BAUD_ARDUINO, timeout=0.05)
             self.state.t0 = time.time()
+            self.state.last_data_monotonic = 0.0
+            self.state.last_worker_error = ""
             self.clear_buffers()
             self.state.stop_event.clear()
             self.state.worker = SerialWorker(
@@ -249,9 +258,11 @@ class BioreactorApp(tk.Tk):
                 flow_count=self.flow_count,
             )
             self.state.worker.start()
+            self._set_arduino_status("Arduino: Connected — waiting for data")
             self.log(f"Connected Arduino on {port} @ {BAUD_ARDUINO} baud.")
             self.cfg["arduino_port"] = port; save_config(self.cfg)
         except Exception as e:
+            self._set_arduino_status("Arduino: Connection failed")
             messagebox.showerror("Connection Error", str(e))
 
     def disconnect_arduino(self):
@@ -263,6 +274,10 @@ class BioreactorApp(tk.Tk):
             if self.state.arduino_ser and self.state.arduino_ser.is_open: self.state.arduino_ser.close()
         except Exception: pass
         self.state.worker = None
+        self.state.arduino_ser = None
+        self.state.last_data_monotonic = 0.0
+        self.state.last_worker_error = ""
+        self._set_arduino_status("Arduino: Disconnected")
         self.log("Disconnected Arduino.")
 
     def connect_pump(self):
@@ -413,7 +428,38 @@ class BioreactorApp(tk.Tk):
         self.log_text.insert(tk.END, text + "\n")
         self.log_text.see(tk.END)
 
+    def _set_arduino_status(self, text: str):
+        if self.var_arduino_status.get() != text:
+            self.var_arduino_status.set(text)
+
+    def _update_arduino_health(self):
+        ser = self.state.arduino_ser
+        if not (ser and getattr(ser, "is_open", False)):
+            self._set_arduino_status("Arduino: Disconnected")
+            return
+
+        if self.state.last_worker_error:
+            self._set_arduino_status("Arduino: Reader error — retrying")
+            return
+
+        if not (self.state.worker and self.state.worker.is_alive()):
+            self._set_arduino_status("Arduino: Reader stopped")
+            return
+
+        if self.state.last_data_monotonic <= 0:
+            self._set_arduino_status("Arduino: Connected — waiting for data")
+            return
+
+        age = time.monotonic() - self.state.last_data_monotonic
+        if age > DATA_STALE_AFTER_S:
+            self._set_arduino_status(f"Arduino: Stale — no data for {age:.1f}s")
+        else:
+            self._set_arduino_status("Arduino: Live")
+
     def drain_queue(self):
+        # Schedule the next health check first. Even an unexpected malformed
+        # message or plotting error cannot permanently stop queue monitoring.
+        self.after(50, self.drain_queue)
         updated = False
         t_now = time.time()
         try:
@@ -424,7 +470,23 @@ class BioreactorApp(tk.Tk):
                 mtype = msg.get("type")
                 val = msg.get("value")
 
+                if mtype == "worker_status":
+                    status = msg.get("status", "")
+                    detail = str(msg.get("detail", ""))
+                    if status == "error":
+                        if detail != self.state.last_worker_error:
+                            self.log(f"[Serial reader error; retrying] {detail}")
+                        self.state.last_worker_error = detail or "Unknown serial error"
+                    elif status == "recovered":
+                        if self.state.last_worker_error:
+                            self.log("Serial reader recovered.")
+                        self.state.last_worker_error = ""
+                    elif status == "started":
+                        self.state.last_worker_error = ""
+                    continue
+
                 if mtype == "window":
+                    self.state.last_data_monotonic = time.monotonic()
                     flows = msg.get("flows", [])
                     pressures = msg.get("pressures", [])
                     temp_val = msg.get("temp", None)
@@ -463,6 +525,7 @@ class BioreactorApp(tk.Tk):
                         self.state.record_q.put(record_payload)
 
                 elif isinstance(mtype, str) and mtype.startswith("pressure"):
+                    self.state.last_data_monotonic = time.monotonic()
                     try:
                         idx = int(mtype.replace("pressure", "")) - 1
                     except ValueError:
@@ -476,6 +539,7 @@ class BioreactorApp(tk.Tk):
                         updated = True
 
                 elif isinstance(mtype, str) and mtype.startswith("flow"):
+                    self.state.last_data_monotonic = time.monotonic()
                     try:
                         idx = int(mtype.replace("flow", "")) - 1
                     except ValueError:
@@ -492,6 +556,7 @@ class BioreactorApp(tk.Tk):
                         updated = True
 
                 elif mtype == "temp1":
+                    self.state.last_data_monotonic = time.monotonic()
                     self.var_temp.set(f"{val:.2f} °C")
                     if self.state.recording:
                         self.state.record_q.put({"ts": ts_iso, "tempC": f"{val:.6g}"})
@@ -500,6 +565,8 @@ class BioreactorApp(tk.Tk):
                     self.log(str(msg.get("value","")))
         except queue.Empty:
             pass
+
+        self._update_arduino_health()
 
         refresh_interval = 1.0 / PLOT_REFRESH_HZ
         if updated and (t_now - self.last_plot_draw) >= refresh_interval:
@@ -526,8 +593,6 @@ class BioreactorApp(tk.Tk):
             for canvas in self.plot_canvases:
                 canvas.draw_idle()
             self.last_plot_draw = t_now
-
-        self.after(50, self.drain_queue)
 
     def on_close(self):
         try:

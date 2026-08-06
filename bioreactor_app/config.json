@@ -1,5 +1,5 @@
 {
-  "arduino_port": "COM9",
+  "arduino_port": "COM3",
   "pump_port": "COM3",
   "pressure_sensors": 6,
   "flow_sensors": 6,
