@@ -30,6 +30,21 @@ RECORD_BUCKET_MS = 100  # group events within this window into one CSV row
 RECORDINGS_DIR = "Recordings"
 PLOT_REFRESH_HZ = 10
 DATA_STALE_AFTER_S = 2.0
+MAX_PUMP_RPM = 150.0
+PUMP_STEPS_PER_REV = 3200.0
+
+# Pump/flow calibration and controller tuning. FLOW_PER_RPM is the primary
+# value to update if the physical pump calibration changes.
+FLOW_PER_RPM = 4.7  # uL/min produced per pump RPM
+FLOW_SETPOINT_RAMP_RATE = 4.0  # uL/min per second
+FLOW_CONTROL_INTERVAL_MS = 250
+FLOW_FEEDBACK_GAIN_PER_SECOND = 0.5
+FLOW_CONTROL_DEADBAND = 0.25  # uL/min
+FLOW_SAMPLE_STALE_AFTER_S = 1.0
+
+CONNECTION_TEXT_DISCONNECTED = "#708090"  # slate gray
+CONNECTION_TEXT_STANDBY = "#B8860B"       # dark yellow/gold for readability
+CONNECTION_TEXT_LIVE = "#228B22"          # green
 
 @dataclass
 class State:
@@ -42,6 +57,20 @@ class State:
     worker: Optional[SerialWorker] = None
     last_data_monotonic: float = 0.0
     last_worker_error: str = ""
+    arduino_stale_alarm: bool = False
+
+    latest_valid_flows: List[float] = field(default_factory=list)
+    latest_flow_monotonic: float = 0.0
+    average_flow: Optional[float] = None
+
+    pump_rpm: float = 0.0
+    pump_running: bool = False
+    flow_control_enabled: bool = False
+    target_flow: float = 0.0
+    ramped_flow_target: float = 0.0
+    flow_control_sign: float = 1.0
+    flow_control_last_monotonic: float = 0.0
+    flow_alarm_active: bool = False
 
     recording: bool = False
     record_q: queue.Queue = field(default_factory=queue.Queue)
@@ -65,6 +94,7 @@ class BioreactorApp(tk.Tk):
         super().__init__()
         self.title("Thesis Bioreactor")
         self.geometry("1180x780")
+        self.wm_state("zoomed")
         self.state = State()
         self.cfg = load_config()
         self.pressure_count = self._get_count("pressure_sensors", DEFAULT_PRESSURE_COUNT)
@@ -76,31 +106,63 @@ class BioreactorApp(tk.Tk):
         save_config(self.cfg)
         self._init_buffers()
 
+        # Keep the native ttk button appearance and vary only the connection
+        # text color. Explicit state mappings prevent hover/pressed states from
+        # reverting the text to the theme default.
+        connection_style = ttk.Style(self)
+        for style_name, text_color in (
+            ("Connection.Disconnected.TButton", CONNECTION_TEXT_DISCONNECTED),
+            ("Connection.Standby.TButton", CONNECTION_TEXT_STANDBY),
+            ("Connection.Live.TButton", CONNECTION_TEXT_LIVE),
+        ):
+            connection_style.configure(style_name, foreground=text_color)
+            connection_style.map(
+                style_name,
+                foreground=[
+                    ("disabled", text_color),
+                    ("pressed", text_color),
+                    ("active", text_color),
+                    ("!disabled", text_color),
+                ],
+            )
+
         # Ports row
         top = ttk.Frame(self); top.pack(side=tk.TOP, fill=tk.X, padx=8, pady=6)
         ttk.Label(top, text="Arduino Port:").grid(row=0, column=0, sticky=tk.W, padx=4)
         self.arduino_combo = ttk.Combobox(top, state="readonly", width=22, values=[])
         self.arduino_combo.grid(row=0, column=1, sticky=tk.W, padx=4)
-        ttk.Button(top, text="Connect Arduino", command=self.connect_arduino).grid(row=0, column=2, sticky=tk.W, padx=4)
-        ttk.Button(top, text="Disconnect Arduino", command=self.disconnect_arduino).grid(row=0, column=3, sticky=tk.W, padx=4)
+        self.var_arduino_status = tk.StringVar(value="Connect")
+        self.btn_arduino_connection = ttk.Button(
+            top,
+            textvariable=self.var_arduino_status,
+            command=self.toggle_arduino_connection,
+            width=22,
+            style="Connection.Disconnected.TButton",
+        )
+        self.btn_arduino_connection.grid(row=0, column=2, columnspan=2, sticky=tk.W, padx=4)
         ttk.Button(top, text="Refresh Ports", command=self.refresh_ports).grid(row=0, column=4, sticky=tk.W, padx=4)
-        self.var_arduino_status = tk.StringVar(value="Arduino: Disconnected")
-        ttk.Label(top, textvariable=self.var_arduino_status).grid(row=0, column=5, sticky=tk.W, padx=(12, 4))
 
         ttk.Label(top, text="Pump Port:").grid(row=1, column=0, sticky=tk.W, padx=4, pady=(4,0))
         self.pump_combo = ttk.Combobox(top, state="readonly", width=22, values=[])
         self.pump_combo.grid(row=1, column=1, sticky=tk.W, padx=4, pady=(4,0))
-        ttk.Button(top, text="Connect Pump", command=self.connect_pump).grid(row=1, column=2, sticky=tk.W, padx=4, pady=(4,0))
-        ttk.Button(top, text="Disconnect Pump", command=self.disconnect_pump).grid(row=1, column=3, sticky=tk.W, padx=4, pady=(4,0))
+        self.var_pump_status = tk.StringVar(value="Connect")
+        self.btn_pump_connection = ttk.Button(
+            top,
+            textvariable=self.var_pump_status,
+            command=self.toggle_pump_connection,
+            width=22,
+            style="Connection.Disconnected.TButton",
+        )
+        self.btn_pump_connection.grid(row=1, column=2, columnspan=2, sticky=tk.W, padx=4, pady=(4,0))
 
         # Live readouts
         ro = ttk.Frame(self); ro.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0,6))
         self.var_pump_speed = tk.StringVar(value="— rpm")
+        self.var_average_flow = tk.StringVar(value="— uL/min")
         self.var_pressures = [tk.StringVar(value="— mmHg") for _ in range(self.pressure_count)]
         self.var_flows = [tk.StringVar(value="— uL/min") for _ in range(self.flow_count)]
         self.var_temp = tk.StringVar(value="— °C")
-        labels = [("Pump speed:", self.var_pump_speed), ("Temperature:", self.var_temp)]
-        labels.append(("", None)) 
+        labels = [("Pump speed:", self.var_pump_speed), ("Average flow:", self.var_average_flow), ("Temperature:", self.var_temp)]
         labels.append(("", None))
         for idx in range(max(self.flow_count, self.pressure_count)):
             if idx < self.flow_count:
@@ -196,35 +258,52 @@ class BioreactorApp(tk.Tk):
         pump_frame.pack(fill=tk.X, padx=2, pady=4)
         self.pump_direction_cw = True
         def _toggle_dir():
+            self.disable_flow_control("Pump direction changed")
             self.pump_direction_cw = not self.pump_direction_cw
             self.btn_pump_dir.configure(text=("Direction: Clockwise" if self.pump_direction_cw else "Direction: Counter-Clockwise"))
         self.btn_pump_dir = ttk.Button(pump_frame, text="Direction: Clockwise", command=_toggle_dir); self.btn_pump_dir.pack(fill=tk.X, padx=4, pady=2)
-        def _pump_start():
-            if self.pump_direction_cw: self.state.pump.start_forward(); self.log("Pump command: X81C+")
-            else: self.state.pump.start_reverse(); self.log("Pump command: X81C-")
-        ttk.Button(pump_frame, text="Start", command=_pump_start).pack(fill=tk.X, padx=4, pady=2)
-        ttk.Button(pump_frame, text="Stop", command=lambda: (self.state.pump.stop(), self.log("Pump command: X81!"))).pack(fill=tk.X, padx=4, pady=2)
+        ttk.Button(pump_frame, text="Start", command=self.start_pump).pack(fill=tk.X, padx=4, pady=2)
+        ttk.Button(pump_frame, text="Stop", command=self.stop_pump).pack(fill=tk.X, padx=4, pady=2)
         rpm_row = ttk.Frame(pump_frame); rpm_row.pack(fill=tk.X, padx=4, pady=2)
         ttk.Label(rpm_row, text="RPM:").pack(side=tk.LEFT)
-        self.entry_rpm = ttk.Entry(rpm_row, width=10); self.entry_rpm.pack(side=tk.LEFT, padx=4)
+        self.entry_rpm = ttk.Entry(rpm_row, width=7); self.entry_rpm.pack(side=tk.LEFT, padx=4)
         self.entry_rpm.bind("<Return>", lambda e: self.set_pump_rpm())
+        ttk.Label(rpm_row, text="Flow target:").pack(side=tk.LEFT, padx=(6, 0))
+        self.entry_flow_target = ttk.Entry(rpm_row, width=8); self.entry_flow_target.pack(side=tk.LEFT, padx=4)
+        self.entry_flow_target.bind("<Return>", lambda e: self.set_flow_target())
+        self.var_flow_control_status = tk.StringVar(value="Flow control: Off")
+        ttk.Label(pump_frame, textvariable=self.var_flow_control_status, wraplength=270).pack(fill=tk.X, padx=4, pady=2)
 
         actions = ttk.LabelFrame(right, text="Actions")
         actions.pack(fill=tk.X, padx=2, pady=4)
         self.btn_record = ttk.Button(actions, text="Start Recording", command=self.toggle_recording); self.btn_record.pack(fill=tk.X, padx=4, pady=2)
         self.smooth_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(actions, text="5-point Moving Average (flows only)", variable=self.smooth_var, command=self.on_toggle_smooth).pack(fill=tk.X, padx=4, pady=2)
         ttk.Button(actions, text="Reset Plots", command=self.reset_plots).pack(fill=tk.X, padx=4, pady=2)
         ttk.Button(actions, text="Clear Log", command=lambda: self.log_text.delete('1.0', tk.END)).pack(fill=tk.X, padx=4, pady=2)
+        ttk.Checkbutton(actions, text="5-point Moving Average (flows only)", variable=self.smooth_var, command=self.on_toggle_smooth).pack(fill=tk.X, padx=4, pady=2)
 
         log_frame = ttk.LabelFrame(right, text="Log"); log_frame.pack(fill=tk.BOTH, expand=True, padx=2, pady=4)
         self.log_text = tk.Text(log_frame, width=42, height=18, wrap="word"); self.log_text.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         self.refresh_ports()
         self.after(50, self.drain_queue)
+        self.after(FLOW_CONTROL_INTERVAL_MS, self.flow_control_tick)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # ---- helpers ----
+    def toggle_arduino_connection(self):
+        ser = self.state.arduino_ser
+        if ser and getattr(ser, "is_open", False):
+            self.disconnect_arduino()
+        else:
+            self.connect_arduino()
+
+    def toggle_pump_connection(self):
+        if self.state.pump.is_ready():
+            self.disconnect_pump()
+        else:
+            self.connect_pump()
+
     def refresh_ports(self):
         ports = list_serial_ports()
         values = [p.device for p in ports]
@@ -248,6 +327,7 @@ class BioreactorApp(tk.Tk):
             self.state.t0 = time.time()
             self.state.last_data_monotonic = 0.0
             self.state.last_worker_error = ""
+            self.state.arduino_stale_alarm = False
             self.clear_buffers()
             self.state.stop_event.clear()
             self.state.worker = SerialWorker(
@@ -262,6 +342,14 @@ class BioreactorApp(tk.Tk):
             self.log(f"Connected Arduino on {port} @ {BAUD_ARDUINO} baud.")
             self.cfg["arduino_port"] = port; save_config(self.cfg)
         except Exception as e:
+            try:
+                self.state.stop_event.set()
+                if self.state.arduino_ser and self.state.arduino_ser.is_open:
+                    self.state.arduino_ser.close()
+            except Exception:
+                pass
+            self.state.arduino_ser = None
+            self.state.worker = None
             self._set_arduino_status("Arduino: Connection failed")
             messagebox.showerror("Connection Error", str(e))
 
@@ -277,6 +365,7 @@ class BioreactorApp(tk.Tk):
         self.state.arduino_ser = None
         self.state.last_data_monotonic = 0.0
         self.state.last_worker_error = ""
+        self.state.arduino_stale_alarm = False
         self._set_arduino_status("Arduino: Disconnected")
         self.log("Disconnected Arduino.")
 
@@ -286,20 +375,37 @@ class BioreactorApp(tk.Tk):
         port = self.pump_combo.get().strip()
         if not port: messagebox.showwarning("Select Port", "Please select a Pump COM port."); return
         try:
+            if self.state.pump_ser:
+                self.disconnect_pump()
             self.state.pump_ser = serial.Serial(port, BAUD_PUMP, timeout=0.05)
             self.state.pump.attach(self.state.pump_ser)
-            self.var_pump_speed.set("— rpm")
+            self.state.pump_rpm = 0.0
+            self.state.pump_running = False
+            self.var_pump_speed.set("0.00 rpm")
+            self._set_pump_status("Pump: Connected")
             self.log(f"Connected Pump on {port}.")
             self.cfg["pump_port"] = port; save_config(self.cfg)
         except Exception as e:
+            try:
+                if self.state.pump_ser and self.state.pump_ser.is_open:
+                    self.state.pump_ser.close()
+            except Exception:
+                pass
+            self.state.pump_ser = None
+            self.state.pump.attach(None)
+            self._set_pump_status("Pump: Connection failed")
             messagebox.showerror("Connection Error", str(e))
 
     def disconnect_pump(self):
+        self.disable_flow_control("Pump disconnected")
         try:
             if self.state.pump_ser and self.state.pump_ser.is_open: self.state.pump_ser.close()
         except Exception: pass
+        self.state.pump_ser = None
         self.state.pump.attach(None)
+        self.state.pump_running = False
         self.var_pump_speed.set("— rpm")
+        self._set_pump_status("Pump: Disconnected")
         self.log("Disconnected Pump.")
 
     def require_arduino(self)->bool:
@@ -329,11 +435,161 @@ class BioreactorApp(tk.Tk):
             messagebox.showwarning("Pump", "Pump is not connected."); return
         try: rpm = float(self.entry_rpm.get().strip())
         except Exception: messagebox.showwarning("Input", "Enter numeric RPM."); return
-        rpm = max(0.0, min(150.0, rpm))
-        steps = int(rpm * (3200.0/60.0))
+        if not math.isfinite(rpm):
+            messagebox.showwarning("Input", "Enter a finite numeric RPM."); return
+        self.disable_flow_control("Manual RPM selected")
+        self._apply_pump_rpm(rpm, log_command=True)
+
+    def _apply_pump_rpm(self, rpm: float, log_command: bool = False):
+        rpm = max(0.0, min(MAX_PUMP_RPM, rpm))
+        steps = int(rpm * (PUMP_STEPS_PER_REV / 60.0))
         self.state.pump.set_steps(steps)
+        self.state.pump_rpm = rpm
         self.var_pump_speed.set(f"{rpm:.2f} rpm")
-        self.log(f"Pump command: X81E{steps} (from {rpm:.2f} rpm)")
+        if log_command:
+            self.log(f"Pump command: X81E{steps} (from {rpm:.2f} rpm)")
+
+    def start_pump(self, preserve_flow_control: bool = False):
+        if not self.state.pump.is_ready():
+            messagebox.showwarning("Pump", "Pump is not connected."); return False
+        if not preserve_flow_control:
+            self.disable_flow_control("Manual pump start")
+        if self.pump_direction_cw:
+            self.state.pump.start_forward(); self.log("Pump command: X81C+")
+        else:
+            self.state.pump.start_reverse(); self.log("Pump command: X81C-")
+        self.state.pump_running = True
+        self._set_pump_status("Pump: Live")
+        return True
+
+    def stop_pump(self):
+        self.disable_flow_control("Pump stopped")
+        if self.state.pump.is_ready():
+            self.state.pump.stop()
+            self.state.pump_running = False
+            self._set_pump_status("Pump: Standby")
+            self.log("Pump command: X81!")
+
+    def disable_flow_control(self, reason: str = ""):
+        was_enabled = self.state.flow_control_enabled
+        self.state.flow_control_enabled = False
+        self.state.flow_alarm_active = False
+        self.var_flow_control_status.set("Flow control: Off")
+        if was_enabled and reason:
+            self.log(f"Automatic flow control disabled: {reason}.")
+
+    def set_flow_target(self):
+        if not self.state.pump.is_ready():
+            messagebox.showwarning("Pump", "Pump is not connected."); return
+        try:
+            target = float(self.entry_flow_target.get().strip())
+        except Exception:
+            messagebox.showwarning("Input", "Enter a numeric flow target."); return
+        if not math.isfinite(target):
+            messagebox.showwarning("Input", "Enter a finite numeric flow target."); return
+
+        modeled_limit = MAX_PUMP_RPM * FLOW_PER_RPM
+        if abs(target) > modeled_limit:
+            messagebox.showwarning(
+                "Flow target",
+                f"Target must be between {-modeled_limit:.1f} and {modeled_limit:.1f} uL/min.",
+            )
+            return
+
+        current_average = self._fresh_average_flow()
+        self.state.target_flow = target
+        self.state.ramped_flow_target = current_average if current_average is not None else 0.0
+        if abs(target) > FLOW_CONTROL_DEADBAND:
+            self.state.flow_control_sign = 1.0 if target > 0 else -1.0
+        elif current_average is not None and abs(current_average) > FLOW_CONTROL_DEADBAND:
+            self.state.flow_control_sign = 1.0 if current_average > 0 else -1.0
+        self.state.flow_control_last_monotonic = time.monotonic()
+        self.state.flow_control_enabled = True
+        self.state.flow_alarm_active = False
+
+        # Set the known speed before starting so a prior pump-controller value
+        # cannot briefly run when automatic mode is submitted.
+        self._apply_pump_rpm(self.state.pump_rpm)
+        if not self.start_pump(preserve_flow_control=True):
+            self.disable_flow_control("Pump failed to start")
+            return
+        self.var_flow_control_status.set(f"Flow control: Ramping to {target:.2f} uL/min")
+        self.log(f"Automatic flow target set to {target:.2f} uL/min.")
+
+    def _fresh_average_flow(self) -> Optional[float]:
+        if not self.state.latest_valid_flows or self.state.latest_flow_monotonic <= 0:
+            return None
+        if time.monotonic() - self.state.latest_flow_monotonic > FLOW_SAMPLE_STALE_AFTER_S:
+            return None
+        return sum(self.state.latest_valid_flows) / len(self.state.latest_valid_flows)
+
+    def flow_control_tick(self):
+        self.after(FLOW_CONTROL_INTERVAL_MS, self.flow_control_tick)
+        if not self.state.flow_control_enabled:
+            return
+        if not self.state.pump.is_ready():
+            self.disable_flow_control("Pump disconnected")
+            return
+
+        now = time.monotonic()
+        dt = max(0.0, min(1.0, now - self.state.flow_control_last_monotonic))
+        self.state.flow_control_last_monotonic = now
+        average = self._fresh_average_flow()
+        if average is None:
+            if not self.state.flow_alarm_active:
+                self.log("ALARM: No valid flow sensor readings; holding the last pump RPM.")
+            self.state.flow_alarm_active = True
+            self.var_flow_control_status.set(
+                f"ALARM: No valid flow sensors — holding {self.state.pump_rpm:.2f} RPM"
+            )
+            return
+
+        if self.state.flow_alarm_active:
+            self.log("Valid flow sensor readings restored; automatic control resumed.")
+        self.state.flow_alarm_active = False
+
+        old_ramped = self.state.ramped_flow_target
+        remaining = self.state.target_flow - old_ramped
+        max_change = FLOW_SETPOINT_RAMP_RATE * dt
+        if abs(remaining) <= max_change:
+            new_ramped = self.state.target_flow
+        else:
+            new_ramped = old_ramped + math.copysign(max_change, remaining)
+        self.state.ramped_flow_target = new_ramped
+
+        if abs(new_ramped) > FLOW_CONTROL_DEADBAND:
+            control_sign = 1.0 if new_ramped > 0 else -1.0
+            self.state.flow_control_sign = control_sign
+        else:
+            control_sign = self.state.flow_control_sign
+
+        # Feed forward the calibrated RPM required by the ramp, then integrate
+        # a conservative correction to remove steady-state flow error.
+        ramp_delta = new_ramped - old_ramped
+        rpm_delta = control_sign * ramp_delta / FLOW_PER_RPM
+        flow_error = new_ramped - average
+        if abs(flow_error) > FLOW_CONTROL_DEADBAND:
+            rpm_delta += (
+                control_sign * flow_error / FLOW_PER_RPM
+                * FLOW_FEEDBACK_GAIN_PER_SECOND * dt
+            )
+        self._apply_pump_rpm(self.state.pump_rpm + rpm_delta)
+
+        at_target = abs(self.state.target_flow - new_ramped) <= FLOW_CONTROL_DEADBAND
+        if at_target:
+            self.var_flow_control_status.set(
+                f"Flow control: Holding {self.state.target_flow:.2f} uL/min"
+            )
+        else:
+            self.var_flow_control_status.set(
+                f"Flow control: {new_ramped:.2f} → {self.state.target_flow:.2f} uL/min"
+            )
+
+        if at_target and abs(self.state.target_flow) <= FLOW_CONTROL_DEADBAND and self.state.pump_rpm <= 0.01:
+            self.state.pump.stop()
+            self.state.pump_running = False
+            self._set_pump_status("Pump: Standby")
+            self.disable_flow_control("Zero-flow target reached")
 
     def toggle_recording(self):
         if not self.state.recording:
@@ -372,6 +628,10 @@ class BioreactorApp(tk.Tk):
         for var in self.var_flows:
             var.set("— uL/min")
         self.var_temp.set("— °C")
+        self.var_average_flow.set("— uL/min")
+        self.state.latest_valid_flows = []
+        self.state.latest_flow_monotonic = 0.0
+        self.state.average_flow = None
 
     def on_toggle_smooth(self):
         self.state.smooth_enabled = bool(self.smooth_var.get())
@@ -425,12 +685,50 @@ class BioreactorApp(tk.Tk):
             canvas.draw_idle()
 
     def log(self, text: str):
-        self.log_text.insert(tk.END, text + "\n")
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.log_text.insert(tk.END, f"[{timestamp}] {text}\n")
         self.log_text.see(tk.END)
 
+    @staticmethod
+    def _set_connection_button(button, variable, connection_state: str):
+        if connection_state == "live":
+            text = "Disconnect"
+            style_name = "Connection.Live.TButton"
+        elif connection_state == "standby":
+            text = "Disconnect"
+            style_name = "Connection.Standby.TButton"
+        else:
+            text = "Connect"
+            style_name = "Connection.Disconnected.TButton"
+        variable.set(text)
+        button.configure(style=style_name)
+
     def _set_arduino_status(self, text: str):
-        if self.var_arduino_status.get() != text:
-            self.var_arduino_status.set(text)
+        ser = self.state.arduino_ser
+        if not (ser and getattr(ser, "is_open", False)):
+            connection_state = "disconnected"
+        elif text == "Arduino: Live":
+            connection_state = "live"
+        else:
+            connection_state = "standby"
+        self._set_connection_button(
+            self.btn_arduino_connection,
+            self.var_arduino_status,
+            connection_state,
+        )
+
+    def _set_pump_status(self, text: str):
+        if not self.state.pump.is_ready():
+            connection_state = "disconnected"
+        elif self.state.pump_running:
+            connection_state = "live"
+        else:
+            connection_state = "standby"
+        self._set_connection_button(
+            self.btn_pump_connection,
+            self.var_pump_status,
+            connection_state,
+        )
 
     def _update_arduino_health(self):
         ser = self.state.arduino_ser
@@ -439,21 +737,27 @@ class BioreactorApp(tk.Tk):
             return
 
         if self.state.last_worker_error:
-            self._set_arduino_status("Arduino: Reader error — retrying")
+            self._set_arduino_status("Arduino: Standby")
             return
 
         if not (self.state.worker and self.state.worker.is_alive()):
-            self._set_arduino_status("Arduino: Reader stopped")
+            self._set_arduino_status("Arduino: Standby")
             return
 
         if self.state.last_data_monotonic <= 0:
-            self._set_arduino_status("Arduino: Connected — waiting for data")
+            self._set_arduino_status("Arduino: Standby")
             return
 
         age = time.monotonic() - self.state.last_data_monotonic
         if age > DATA_STALE_AFTER_S:
-            self._set_arduino_status(f"Arduino: Stale — no data for {age:.1f}s")
+            self._set_arduino_status("Arduino: Standby")
+            if not self.state.arduino_stale_alarm:
+                self.log(f"Arduino stale: no data received for {age:.1f} seconds.")
+                self.state.arduino_stale_alarm = True
         else:
+            if self.state.arduino_stale_alarm:
+                self.log("Arduino data resumed after stale connection.")
+                self.state.arduino_stale_alarm = False
             self._set_arduino_status("Arduino: Live")
 
     def drain_queue(self):
@@ -475,7 +779,7 @@ class BioreactorApp(tk.Tk):
                     detail = str(msg.get("detail", ""))
                     if status == "error":
                         if detail != self.state.last_worker_error:
-                            self.log(f"[Serial reader error; retrying] {detail}")
+                            self.log(f"Serial reader error; retrying: {detail}")
                         self.state.last_worker_error = detail or "Unknown serial error"
                     elif status == "recovered":
                         if self.state.last_worker_error:
@@ -491,6 +795,20 @@ class BioreactorApp(tk.Tk):
                     pressures = msg.get("pressures", [])
                     temp_val = msg.get("temp", None)
                     record_payload = {"ts": ts_iso}
+
+                    valid_flows = [
+                        float(flow) for flow in flows[:self.flow_count]
+                        if isinstance(flow, (int, float)) and math.isfinite(flow)
+                    ]
+                    self.state.latest_valid_flows = valid_flows
+                    self.state.latest_flow_monotonic = time.monotonic()
+                    if valid_flows:
+                        average_flow = sum(valid_flows) / len(valid_flows)
+                        self.state.average_flow = average_flow
+                        self.var_average_flow.set(f"{average_flow:.2f} uL/min")
+                    else:
+                        self.state.average_flow = None
+                        self.var_average_flow.set("— uL/min")
 
                     for idx, val in enumerate(pressures):
                         if idx >= self.pressure_count:

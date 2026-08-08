@@ -763,15 +763,21 @@ void readPressureSamples(float *out_pressures) {
 
 void readFlowSamples(float *out_flows, float &temp_out) {
   temp_out = NAN;
+  float temp_sum = 0.0f;
+  uint8_t valid_temp_count = 0;
   for (uint8_t flowIndex = 0; flowIndex < numFlowChannels; ++flowIndex) {
     float flow_val = NAN;
     float temp_val = NAN;
     if (readFlowChannelIndex(flowIndex, flow_val, temp_val)) {
-      if (isnan(temp_out)) {
-        temp_out = temp_val;
+      if (!isnan(temp_val)) {
+        temp_sum += temp_val;
+        valid_temp_count++;
       }
     }
     out_flows[flowIndex] = flow_val;
+  }
+  if (valid_temp_count > 0) {
+    temp_out = temp_sum / valid_temp_count;
   }
 }
 
@@ -786,7 +792,9 @@ void printWindowData(const float *flows, uint8_t flowCount, const float *pressur
     if (i < flowCount) {
       Serial.print(flows[i], 3);
     } else {
-      Serial.print("0.000"); // Pad missing sensors with 0.0 for the plotter
+      // Preserve the six-column protocol without treating a missing sensor as
+      // a real zero-flow reading in the GUI's active-sensor average.
+      Serial.print("nan");
     }
     first = false;
   }
