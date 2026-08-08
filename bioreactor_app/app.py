@@ -41,6 +41,8 @@ FLOW_CONTROL_INTERVAL_MS = 250
 FLOW_FEEDBACK_GAIN_PER_SECOND = 0.5
 FLOW_CONTROL_DEADBAND = 0.25  # uL/min
 FLOW_SAMPLE_STALE_AFTER_S = 1.0
+FLOW_HOLD_AVERAGE_WINDOW_S = 10.0
+FLOW_HOLD_CONTROL_INTERVAL_S = 1.0
 
 CONNECTION_TEXT_DISCONNECTED = "#708090"  # slate gray
 CONNECTION_TEXT_STANDBY = "#B8860B"       # dark yellow/gold for readability
@@ -62,6 +64,7 @@ class State:
     latest_valid_flows: List[float] = field(default_factory=list)
     latest_flow_monotonic: float = 0.0
     average_flow: Optional[float] = None
+    average_flow_history: deque = field(default_factory=deque)
 
     pump_rpm: float = 0.0
     pump_running: bool = False
@@ -70,6 +73,8 @@ class State:
     ramped_flow_target: float = 0.0
     flow_control_sign: float = 1.0
     flow_control_last_monotonic: float = 0.0
+    flow_control_last_adjust_monotonic: float = 0.0
+    flow_hold_mode: bool = False
     flow_alarm_active: bool = False
 
     recording: bool = False
@@ -473,6 +478,8 @@ class BioreactorApp(tk.Tk):
     def disable_flow_control(self, reason: str = ""):
         was_enabled = self.state.flow_control_enabled
         self.state.flow_control_enabled = False
+        self.state.flow_hold_mode = False
+        self.state.average_flow_history.clear()
         self.state.flow_alarm_active = False
         self.var_flow_control_status.set("Flow control: Off")
         if was_enabled and reason:
@@ -504,6 +511,9 @@ class BioreactorApp(tk.Tk):
         elif current_average is not None and abs(current_average) > FLOW_CONTROL_DEADBAND:
             self.state.flow_control_sign = 1.0 if current_average > 0 else -1.0
         self.state.flow_control_last_monotonic = time.monotonic()
+        self.state.flow_control_last_adjust_monotonic = self.state.flow_control_last_monotonic
+        self.state.flow_hold_mode = False
+        self.state.average_flow_history.clear()
         self.state.flow_control_enabled = True
         self.state.flow_alarm_active = False
 
@@ -523,6 +533,17 @@ class BioreactorApp(tk.Tk):
             return None
         return sum(self.state.latest_valid_flows) / len(self.state.latest_valid_flows)
 
+    def _moving_average_flow(self, now: Optional[float] = None) -> Optional[float]:
+        if now is None:
+            now = time.monotonic()
+        cutoff = now - FLOW_HOLD_AVERAGE_WINDOW_S
+        history = self.state.average_flow_history
+        while history and history[0][0] < cutoff:
+            history.popleft()
+        if not history:
+            return None
+        return sum(value for _, value in history) / len(history)
+
     def flow_control_tick(self):
         self.after(FLOW_CONTROL_INTERVAL_MS, self.flow_control_tick)
         if not self.state.flow_control_enabled:
@@ -534,8 +555,8 @@ class BioreactorApp(tk.Tk):
         now = time.monotonic()
         dt = max(0.0, min(1.0, now - self.state.flow_control_last_monotonic))
         self.state.flow_control_last_monotonic = now
-        average = self._fresh_average_flow()
-        if average is None:
+        latest_average = self._fresh_average_flow()
+        if latest_average is None:
             if not self.state.flow_alarm_active:
                 self.log("ALARM: No valid flow sensor readings; holding the last pump RPM.")
             self.state.flow_alarm_active = True
@@ -556,6 +577,40 @@ class BioreactorApp(tk.Tk):
         else:
             new_ramped = old_ramped + math.copysign(max_change, remaining)
         self.state.ramped_flow_target = new_ramped
+        at_target = abs(self.state.target_flow - new_ramped) <= FLOW_CONTROL_DEADBAND
+
+        entering_hold_mode = at_target and not self.state.flow_hold_mode
+        if entering_hold_mode:
+            # Exclude ramp-up samples from the hold-mode average so low values
+            # from the ramp do not cause an unnecessary RPM overshoot.
+            self.state.flow_hold_mode = True
+            self.state.average_flow_history.clear()
+            self.state.average_flow_history.append((now, latest_average))
+            self.state.flow_control_last_adjust_monotonic = now
+            self.log(
+                f"Flow target reached; using a {FLOW_HOLD_AVERAGE_WINDOW_S:.0f}-second "
+                f"moving average with RPM adjustments every "
+                f"{FLOW_HOLD_CONTROL_INTERVAL_S:.0f} second."
+            )
+
+        if self.state.flow_hold_mode and not entering_hold_mode:
+            average = self._moving_average_flow(now)
+            if average is None:
+                average = latest_average
+            seconds_since_adjustment = now - self.state.flow_control_last_adjust_monotonic
+            self.var_flow_control_status.set(
+                f"Flow control: Holding {self.state.target_flow:.2f} uL/min "
+                f"(10 s avg {average:.2f})"
+            )
+            if seconds_since_adjustment < FLOW_HOLD_CONTROL_INTERVAL_S:
+                return
+            correction_dt = min(2.0, seconds_since_adjustment)
+            self.state.flow_control_last_adjust_monotonic = now
+            ramp_delta = 0.0
+        else:
+            average = latest_average
+            correction_dt = dt
+            ramp_delta = new_ramped - old_ramped
 
         if abs(new_ramped) > FLOW_CONTROL_DEADBAND:
             control_sign = 1.0 if new_ramped > 0 else -1.0
@@ -565,20 +620,19 @@ class BioreactorApp(tk.Tk):
 
         # Feed forward the calibrated RPM required by the ramp, then integrate
         # a conservative correction to remove steady-state flow error.
-        ramp_delta = new_ramped - old_ramped
         rpm_delta = control_sign * ramp_delta / FLOW_PER_RPM
         flow_error = new_ramped - average
         if abs(flow_error) > FLOW_CONTROL_DEADBAND:
             rpm_delta += (
                 control_sign * flow_error / FLOW_PER_RPM
-                * FLOW_FEEDBACK_GAIN_PER_SECOND * dt
+                * FLOW_FEEDBACK_GAIN_PER_SECOND * correction_dt
             )
         self._apply_pump_rpm(self.state.pump_rpm + rpm_delta)
 
-        at_target = abs(self.state.target_flow - new_ramped) <= FLOW_CONTROL_DEADBAND
         if at_target:
             self.var_flow_control_status.set(
-                f"Flow control: Holding {self.state.target_flow:.2f} uL/min"
+                f"Flow control: Holding {self.state.target_flow:.2f} uL/min "
+                f"(10 s avg {average:.2f})"
             )
         else:
             self.var_flow_control_status.set(
@@ -632,6 +686,7 @@ class BioreactorApp(tk.Tk):
         self.state.latest_valid_flows = []
         self.state.latest_flow_monotonic = 0.0
         self.state.average_flow = None
+        self.state.average_flow_history.clear()
 
     def on_toggle_smooth(self):
         self.state.smooth_enabled = bool(self.smooth_var.get())
@@ -790,7 +845,8 @@ class BioreactorApp(tk.Tk):
                     continue
 
                 if mtype == "window":
-                    self.state.last_data_monotonic = time.monotonic()
+                    sample_monotonic = time.monotonic()
+                    self.state.last_data_monotonic = sample_monotonic
                     flows = msg.get("flows", [])
                     pressures = msg.get("pressures", [])
                     temp_val = msg.get("temp", None)
@@ -801,11 +857,18 @@ class BioreactorApp(tk.Tk):
                         if isinstance(flow, (int, float)) and math.isfinite(flow)
                     ]
                     self.state.latest_valid_flows = valid_flows
-                    self.state.latest_flow_monotonic = time.monotonic()
+                    self.state.latest_flow_monotonic = sample_monotonic
                     if valid_flows:
                         average_flow = sum(valid_flows) / len(valid_flows)
                         self.state.average_flow = average_flow
-                        self.var_average_flow.set(f"{average_flow:.2f} uL/min")
+                        self.state.average_flow_history.append((sample_monotonic, average_flow))
+                        moving_average = self._moving_average_flow(sample_monotonic)
+                        displayed_average = (
+                            moving_average
+                            if self.state.flow_hold_mode and moving_average is not None
+                            else average_flow
+                        )
+                        self.var_average_flow.set(f"{displayed_average:.2f} uL/min")
                     else:
                         self.state.average_flow = None
                         self.var_average_flow.set("— uL/min")

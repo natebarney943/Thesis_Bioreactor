@@ -3,7 +3,7 @@
 - Live readouts for pump speed, temperature, and **6 pressure + 6 flow channels by default** (configurable in `bioreactor_app/config.json`).
 - Tabbed 2×3 plots per page (pressures on the top row, flows on the bottom row).
 - **Flows-only** smoothing toggle (5-point moving average) for plots and live readouts; all other channels remain raw.
-- Automatic pump flow control averages all currently valid signed flow readings, ramps the flow setpoint at 4 uL/min per second, and maintains it using feedback. Submit a target from the Pump Controls panel; manual RPM, Stop, or direction changes disable automatic control.
+- Automatic pump flow control averages all currently valid signed flow readings and ramps the flow setpoint at 4 uL/min per second. After reaching the target, it controls from a rolling 10-second average and adjusts RPM at 1 Hz. Submit a target from the Pump Controls panel; manual RPM, Stop, or direction changes disable automatic control.
 - The pump calibration is the `FLOW_PER_RPM` constant in `bioreactor_app/app.py` (default `4.7 uL/min/RPM`). If every flow reading is invalid or stale, automatic control holds the last RPM and displays an alarm.
 - Displayed and recorded temperature is the average of every flow sensor returning a valid temperature reading in the current Arduino sampling window.
 - Recording: grouped by timestamp with **millisecond bucketing** (default 100 ms) so multiple samples per second are preserved while aligning channels that arrive within the same time window. Recordings are saved automatically in the `Recordings` folder.
