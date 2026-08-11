@@ -43,6 +43,7 @@ FLOW_CONTROL_DEADBAND = 0.25  # uL/min
 FLOW_SAMPLE_STALE_AFTER_S = 1.0
 FLOW_HOLD_AVERAGE_WINDOW_S = 10.0
 FLOW_HOLD_CONTROL_INTERVAL_S = 1.0
+FLOW_ACTIVE_MIN_ABS_UL_MIN = 1.0
 
 CONNECTION_TEXT_DISCONNECTED = "#708090"  # slate gray
 CONNECTION_TEXT_STANDBY = "#B8860B"       # dark yellow/gold for readability
@@ -709,6 +710,18 @@ class BioreactorApp(tk.Tk):
         seg = vals[m:]
         return sum(seg)/len(seg)
 
+    @staticmethod
+    def _active_flow_values(flows, flow_count: int) -> List[float]:
+        """Return finite sensor values outside the configured ±1 uL/min exclusion band."""
+        return [
+            float(flow) for flow in flows[:flow_count]
+            if (
+                isinstance(flow, (int, float))
+                and math.isfinite(flow)
+                and abs(float(flow)) > FLOW_ACTIVE_MIN_ABS_UL_MIN
+            )
+        ]
+
     def _format_bucket_ts(self, t_epoch: float) -> str:
         bucket_s = RECORD_BUCKET_MS / 1000.0
         q = int(t_epoch / bucket_s) * bucket_s
@@ -852,10 +865,7 @@ class BioreactorApp(tk.Tk):
                     temp_val = msg.get("temp", None)
                     record_payload = {"ts": ts_iso}
 
-                    valid_flows = [
-                        float(flow) for flow in flows[:self.flow_count]
-                        if isinstance(flow, (int, float)) and math.isfinite(flow)
-                    ]
+                    valid_flows = self._active_flow_values(flows, self.flow_count)
                     self.state.latest_valid_flows = valid_flows
                     self.state.latest_flow_monotonic = sample_monotonic
                     if valid_flows:

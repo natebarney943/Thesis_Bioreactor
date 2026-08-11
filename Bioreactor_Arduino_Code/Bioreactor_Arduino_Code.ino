@@ -112,12 +112,17 @@ const float tempScaleFactor = 200.0;   // Temperature Scale Factor: raw/200 = °
 // Flow/pressure cycle window (read all channels per window)
 const uint16_t FLOW_PERIOD_MS  = 100;  // 10 Hz window
 const uint32_t I2C_TIMEOUT_US = 25000; // Never let a bad sensor hold the loop forever
+const uint8_t FLOW_SLOT_COUNT = 6;     // TCA channels exposed to the Python GUI
+const uint32_t FLOW_RESCAN_PERIOD_MS = 5000;
+const uint8_t FLOW_FAILURE_LIMIT = 3;
 
 unsigned long now = 0;
-uint8_t status = 0;
 
-uint8_t flowChannels[8];
 uint8_t numFlowChannels = 0;
+bool flowChannelActive[FLOW_SLOT_COUNT] = {false, false, false, false, false, false};
+bool flowChannelSeen[FLOW_SLOT_COUNT] = {false, false, false, false, false, false};
+uint8_t flowReadFailures[FLOW_SLOT_COUNT] = {0, 0, 0, 0, 0, 0};
+uint32_t lastFlowRescanMs = 0;
 
 void configureI2CBus() {
   Wire.begin();
@@ -685,37 +690,44 @@ bool resetI2C() {
   return result == 0;
 }
 
+bool startFlowSensorOnChannel(uint8_t ch, bool softResetFirst) {
+  if (ch >= FLOW_SLOT_COUNT || !I2CSelect(ch)) return false;
+  delayMicroseconds(300);
+
+  if (softResetFirst) {
+    Wire.beginTransmission(0x00);   // general call on selected mux channel
+    Wire.write(0x06);               // soft reset
+    Wire.endTransmission();
+    if (recoverI2CIfTimedOut("flow sensor reset")) return false;
+    delay(50);
+  }
+
+  Wire.beginTransmission(SENSOR_ADDR);
+  Wire.write(0x36);
+  Wire.write(0x08);
+  byte result = Wire.endTransmission();
+  if (recoverI2CIfTimedOut("start flow measurement")) return false;
+  return result == 0;
+}
+
 void initializeFlowSensors() {
   resetI2C();
   numFlowChannels = 0;
 
-  // Probe channels 0..7; add any sensor that ACKs start-continuous command
-  for (uint8_t ch = 0; ch < 8; ++ch) {
-    if (!I2CSelect(ch)) continue;
-    delay(5);
-
-    Wire.beginTransmission(0x00);   // general call
-    Wire.write(0x06);               // soft reset
-    Wire.endTransmission();
-    if (recoverI2CIfTimedOut("flow sensor reset")) continue;
-    delay(50);
-
-    // Start continuous measurement: 0x3608 for SLF3x H2O
-    Wire.beginTransmission(SENSOR_ADDR);
-    Wire.write(0x36);
-    Wire.write(0x08);
-    status = Wire.endTransmission();  // 0 = success
-    if (recoverI2CIfTimedOut("start flow measurement")) continue;
-
-    if (status == 0) {
+  for (uint8_t ch = 0; ch < FLOW_SLOT_COUNT; ++ch) {
+    flowChannelActive[ch] = startFlowSensorOnChannel(ch, true);
+    flowChannelSeen[ch] = flowChannelActive[ch];
+    flowReadFailures[ch] = 0;
+    if (flowChannelActive[ch]) {
+      numFlowChannels++;
       Serial.print("  SLF3x Flow sensor detected on channel ");
       Serial.println(ch);
-      flowChannels[numFlowChannels++] = ch;
     } else {
       Serial.print("  No flow sensor detected on channel ");
       Serial.println(ch);
     }
   }
+  lastFlowRescanMs = millis();
 
   if (numFlowChannels == 0) {
     Serial.println("Flow: WARNING: no sensors found on any channel.");
@@ -725,10 +737,33 @@ void initializeFlowSensors() {
   }
 }
 
-//read a single channel (logicalIndex = 0 → Flow1, 1 → Flow2, ...)
-bool readFlowChannelIndex(uint8_t logicalIndex, float &flow_out, float &temp_out) {
-  if (logicalIndex >= numFlowChannels) return false;
-  uint8_t ch = flowChannels[logicalIndex];
+void refreshFlowSensors() {
+  uint32_t scanNow = millis();
+  if (scanNow - lastFlowRescanMs < FLOW_RESCAN_PERIOD_MS) return;
+  lastFlowRescanMs = scanNow;
+
+  for (uint8_t ch = 0; ch < FLOW_SLOT_COUNT; ++ch) {
+    if (flowChannelActive[ch]) continue;
+    float probeFlow = NAN;
+    float probeTemp = NAN;
+    bool alreadyMeasuring = readFlowMuxChannel(ch, probeFlow, probeTemp);
+    if (!alreadyMeasuring && !startFlowSensorOnChannel(ch, false)) continue;
+
+    flowChannelActive[ch] = true;
+    flowReadFailures[ch] = 0;
+    numFlowChannels++;
+    if (flowChannelSeen[ch]) {
+      Serial.print("Flow sensor reconnected on channel ");
+    } else {
+      Serial.print("New flow sensor detected on channel ");
+      flowChannelSeen[ch] = true;
+    }
+    Serial.println(ch);
+  }
+}
+
+bool readFlowMuxChannel(uint8_t ch, float &flow_out, float &temp_out) {
+  if (ch >= FLOW_SLOT_COUNT) return false;
   if (!I2CSelect(ch)) return false;
   delayMicroseconds(300); // short settle after mux switch
 
@@ -765,16 +800,26 @@ void readFlowSamples(float *out_flows, float &temp_out) {
   temp_out = NAN;
   float temp_sum = 0.0f;
   uint8_t valid_temp_count = 0;
-  for (uint8_t flowIndex = 0; flowIndex < numFlowChannels; ++flowIndex) {
+  for (uint8_t ch = 0; ch < FLOW_SLOT_COUNT; ++ch) {
     float flow_val = NAN;
     float temp_val = NAN;
-    if (readFlowChannelIndex(flowIndex, flow_val, temp_val)) {
+    if (flowChannelActive[ch] && readFlowMuxChannel(ch, flow_val, temp_val)) {
+      flowReadFailures[ch] = 0;
       if (!isnan(temp_val)) {
         temp_sum += temp_val;
         valid_temp_count++;
       }
+    } else if (flowChannelActive[ch]) {
+      flowReadFailures[ch]++;
+      if (flowReadFailures[ch] >= FLOW_FAILURE_LIMIT) {
+        flowChannelActive[ch] = false;
+        flowReadFailures[ch] = 0;
+        if (numFlowChannels > 0) numFlowChannels--;
+        Serial.print("Flow sensor disconnected from channel ");
+        Serial.println(ch);
+      }
     }
-    out_flows[flowIndex] = flow_val;
+    out_flows[ch] = flow_val;
   }
   if (valid_temp_count > 0) {
     temp_out = temp_sum / valid_temp_count;
@@ -817,15 +862,14 @@ void printWindowData(const float *flows, uint8_t flowCount, const float *pressur
 // Wrapper to run flow/pressure timing inside main loop (read all flows/pressures per window)
 void sensorWindowTiming() {
   now = millis();
+  refreshFlowSensors();
   static uint32_t lastWindow = 0;
   uint32_t window = now / FLOW_PERIOD_MS;
   if (window != lastWindow) {
     lastWindow = window;
-    if (numFlowChannels > 0) {
-      readFlowSamples(flowReadings, windowTempC);
-    }
+    readFlowSamples(flowReadings, windowTempC);
     readPressureSamples(pressureReadings);
-    printWindowData(flowReadings, numFlowChannels, pressureReadings, PRESSURE_COUNT, windowTempC);
+    printWindowData(flowReadings, FLOW_SLOT_COUNT, pressureReadings, PRESSURE_COUNT, windowTempC);
   }
 }
 
