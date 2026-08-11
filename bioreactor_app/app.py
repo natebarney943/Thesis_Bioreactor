@@ -44,6 +44,16 @@ FLOW_SAMPLE_STALE_AFTER_S = 1.0
 FLOW_HOLD_AVERAGE_WINDOW_S = 10.0
 FLOW_HOLD_CONTROL_INTERVAL_S = 1.0
 FLOW_ACTIVE_MIN_ABS_UL_MIN = 1.0
+FLOW_SENSOR_ALARM_DELAY_S = 3.0
+FLOW_NO_FLOW_DELAY_S = 3.0
+
+# Conservative maintenance-mode PI tuning. Output corrections are limited to
+# a fraction of the calibrated feedforward RPM and rate-limited separately.
+FLOW_MAINTENANCE_KP = 0.03  # RPM per (uL/min) of error
+FLOW_MAINTENANCE_KI = 0.003  # RPM per (uL/min * second)
+FLOW_MAINTENANCE_DEADBAND = 1.0  # uL/min
+FLOW_MAINTENANCE_RPM_SLEW_PER_S = 0.1
+FLOW_MAINTENANCE_MAX_CORRECTION_FRACTION = 0.25
 
 CONNECTION_TEXT_DISCONNECTED = "#708090"  # slate gray
 CONNECTION_TEXT_STANDBY = "#B8860B"       # dark yellow/gold for readability
@@ -62,6 +72,7 @@ class State:
     last_worker_error: str = ""
     arduino_stale_alarm: bool = False
 
+    latest_active_flows: List[float] = field(default_factory=list)
     latest_valid_flows: List[float] = field(default_factory=list)
     latest_flow_monotonic: float = 0.0
     average_flow: Optional[float] = None
@@ -76,6 +87,13 @@ class State:
     flow_control_last_monotonic: float = 0.0
     flow_control_last_adjust_monotonic: float = 0.0
     flow_hold_mode: bool = False
+    flow_hold_window_ready: bool = False
+    flow_settling_started_monotonic: float = 0.0
+    flow_integral_rpm: float = 0.0
+    flow_last_error: float = 0.0
+    flow_sensor_missing_since: float = 0.0
+    flow_near_zero_since: float = 0.0
+    flow_no_flow_alarm: bool = False
     flow_alarm_active: bool = False
 
     recording: bool = False
@@ -480,7 +498,13 @@ class BioreactorApp(tk.Tk):
         was_enabled = self.state.flow_control_enabled
         self.state.flow_control_enabled = False
         self.state.flow_hold_mode = False
+        self.state.flow_hold_window_ready = False
         self.state.average_flow_history.clear()
+        self.state.flow_integral_rpm = 0.0
+        self.state.flow_last_error = 0.0
+        self.state.flow_sensor_missing_since = 0.0
+        self.state.flow_near_zero_since = 0.0
+        self.state.flow_no_flow_alarm = False
         self.state.flow_alarm_active = False
         self.var_flow_control_status.set("Flow control: Off")
         if was_enabled and reason:
@@ -514,6 +538,13 @@ class BioreactorApp(tk.Tk):
         self.state.flow_control_last_monotonic = time.monotonic()
         self.state.flow_control_last_adjust_monotonic = self.state.flow_control_last_monotonic
         self.state.flow_hold_mode = False
+        self.state.flow_hold_window_ready = False
+        self.state.flow_settling_started_monotonic = 0.0
+        self.state.flow_integral_rpm = 0.0
+        self.state.flow_last_error = 0.0
+        self.state.flow_sensor_missing_since = 0.0
+        self.state.flow_near_zero_since = 0.0
+        self.state.flow_no_flow_alarm = False
         self.state.average_flow_history.clear()
         self.state.flow_control_enabled = True
         self.state.flow_alarm_active = False
@@ -528,11 +559,14 @@ class BioreactorApp(tk.Tk):
         self.log(f"Automatic flow target set to {target:.2f} uL/min.")
 
     def _fresh_average_flow(self) -> Optional[float]:
-        if not self.state.latest_valid_flows or self.state.latest_flow_monotonic <= 0:
+        if not self.state.latest_active_flows or self.state.latest_flow_monotonic <= 0:
             return None
         if time.monotonic() - self.state.latest_flow_monotonic > FLOW_SAMPLE_STALE_AFTER_S:
             return None
-        return sum(self.state.latest_valid_flows) / len(self.state.latest_valid_flows)
+        return self.state.average_flow
+
+    def _calibrated_target_rpm(self) -> float:
+        return max(0.0, min(MAX_PUMP_RPM, abs(self.state.target_flow) / FLOW_PER_RPM))
 
     def _moving_average_flow(self, now: Optional[float] = None) -> Optional[float]:
         if now is None:
@@ -557,18 +591,72 @@ class BioreactorApp(tk.Tk):
         dt = max(0.0, min(1.0, now - self.state.flow_control_last_monotonic))
         self.state.flow_control_last_monotonic = now
         latest_average = self._fresh_average_flow()
+
+        # A finite near-zero value still proves that a sensor is connected.
+        # Only NaN/stale channels contribute to the missing-sensor alarm.
         if latest_average is None:
-            if not self.state.flow_alarm_active:
-                self.log("ALARM: No valid flow sensor readings; holding the last pump RPM.")
-            self.state.flow_alarm_active = True
-            self.var_flow_control_status.set(
-                f"ALARM: No valid flow sensors — holding {self.state.pump_rpm:.2f} RPM"
-            )
+            if self.state.flow_sensor_missing_since <= 0:
+                self.state.flow_sensor_missing_since = now
+            missing_for = now - self.state.flow_sensor_missing_since
+            if missing_for >= FLOW_SENSOR_ALARM_DELAY_S:
+                if not self.state.flow_alarm_active:
+                    self.log("ALARM: No active flow sensors; holding the last pump RPM.")
+                self.state.flow_alarm_active = True
+                self.var_flow_control_status.set(
+                    f"ALARM: No active flow sensors — holding {self.state.pump_rpm:.2f} RPM"
+                )
+            else:
+                self.var_flow_control_status.set(
+                    f"Flow sensors unavailable ({missing_for:.1f}/{FLOW_SENSOR_ALARM_DELAY_S:.0f}s) "
+                    f"— holding {self.state.pump_rpm:.2f} RPM"
+                )
             return
 
         if self.state.flow_alarm_active:
-            self.log("Valid flow sensor readings restored; automatic control resumed.")
+            self.log("Active flow sensor readings restored; automatic control resumed.")
+            if self.state.flow_hold_mode:
+                self.state.flow_hold_mode = False
+                self.state.flow_hold_window_ready = False
+                self.state.average_flow_history.clear()
+                self.state.flow_integral_rpm = 0.0
+                self.state.flow_last_error = 0.0
         self.state.flow_alarm_active = False
+        self.state.flow_sensor_missing_since = 0.0
+
+        active_count = len(self.state.latest_active_flows)
+        contributing_count = len(self.state.latest_valid_flows)
+        target_is_nonzero = abs(self.state.target_flow) > FLOW_MAINTENANCE_DEADBAND
+        if target_is_nonzero and contributing_count == 0:
+            if self.state.flow_near_zero_since <= 0:
+                self.state.flow_near_zero_since = now
+            zero_for = now - self.state.flow_near_zero_since
+            if zero_for >= FLOW_NO_FLOW_DELAY_S:
+                calibrated_rpm = self._calibrated_target_rpm()
+                if not self.state.flow_no_flow_alarm:
+                    self.log(
+                        f"No flow detected with {active_count} active sensor(s); "
+                        f"holding calibrated target speed {calibrated_rpm:.2f} RPM."
+                    )
+                    # When flow returns, require a fresh settling window rather
+                    # than reusing a 10-second history containing zero-flow data.
+                    self.state.ramped_flow_target = self.state.target_flow
+                    self.state.flow_hold_mode = False
+                    self.state.flow_hold_window_ready = False
+                    self.state.average_flow_history.clear()
+                self.state.flow_no_flow_alarm = True
+                self.state.flow_integral_rpm = 0.0
+                self.state.flow_last_error = 0.0
+                if abs(self.state.pump_rpm - calibrated_rpm) > 0.001:
+                    self._apply_pump_rpm(calibrated_rpm)
+                self.var_flow_control_status.set(
+                    f"No flow detected — holding calibrated {calibrated_rpm:.2f} RPM"
+                )
+                return
+        else:
+            self.state.flow_near_zero_since = 0.0
+            if self.state.flow_no_flow_alarm:
+                self.log("Flow above the exclusion band; closed-loop control resumed.")
+            self.state.flow_no_flow_alarm = False
 
         old_ramped = self.state.ramped_flow_target
         remaining = self.state.target_flow - old_ramped
@@ -580,71 +668,149 @@ class BioreactorApp(tk.Tk):
         self.state.ramped_flow_target = new_ramped
         at_target = abs(self.state.target_flow - new_ramped) <= FLOW_CONTROL_DEADBAND
 
-        entering_hold_mode = at_target and not self.state.flow_hold_mode
-        if entering_hold_mode:
-            # Exclude ramp-up samples from the hold-mode average so low values
-            # from the ramp do not cause an unnecessary RPM overshoot.
-            self.state.flow_hold_mode = True
-            self.state.average_flow_history.clear()
-            self.state.average_flow_history.append((now, latest_average))
-            self.state.flow_control_last_adjust_monotonic = now
-            self.log(
-                f"Flow target reached; using a {FLOW_HOLD_AVERAGE_WINDOW_S:.0f}-second "
-                f"moving average with RPM adjustments every "
-                f"{FLOW_HOLD_CONTROL_INTERVAL_S:.0f} second."
-            )
-
-        if self.state.flow_hold_mode and not entering_hold_mode:
-            average = self._moving_average_flow(now)
-            if average is None:
-                average = latest_average
-            seconds_since_adjustment = now - self.state.flow_control_last_adjust_monotonic
-            self.var_flow_control_status.set(
-                f"Flow control: Holding {self.state.target_flow:.2f} uL/min "
-                f"(10 s avg {average:.2f})"
-            )
-            if seconds_since_adjustment < FLOW_HOLD_CONTROL_INTERVAL_S:
-                return
-            correction_dt = min(2.0, seconds_since_adjustment)
-            self.state.flow_control_last_adjust_monotonic = now
-            ramp_delta = 0.0
-        else:
-            average = latest_average
-            correction_dt = dt
-            ramp_delta = new_ramped - old_ramped
-
         if abs(new_ramped) > FLOW_CONTROL_DEADBAND:
             control_sign = 1.0 if new_ramped > 0 else -1.0
             self.state.flow_control_sign = control_sign
         else:
             control_sign = self.state.flow_control_sign
 
-        # Feed forward the calibrated RPM required by the ramp, then integrate
-        # a conservative correction to remove steady-state flow error.
-        rpm_delta = control_sign * ramp_delta / FLOW_PER_RPM
-        flow_error = new_ramped - average
-        if abs(flow_error) > FLOW_CONTROL_DEADBAND:
-            rpm_delta += (
-                control_sign * flow_error / FLOW_PER_RPM
-                * FLOW_FEEDBACK_GAIN_PER_SECOND * correction_dt
-            )
-        self._apply_pump_rpm(self.state.pump_rpm + rpm_delta)
-
-        if at_target:
-            self.var_flow_control_status.set(
-                f"Flow control: Holding {self.state.target_flow:.2f} uL/min "
-                f"(10 s avg {average:.2f})"
-            )
-        else:
+        # Ramp mode uses the latest reading. Its feedforward component is
+        # naturally limited by the 4 uL/min/s setpoint ramp.
+        if not at_target:
+            ramp_delta = new_ramped - old_ramped
+            rpm_delta = control_sign * ramp_delta / FLOW_PER_RPM
+            flow_error = new_ramped - latest_average
+            if abs(flow_error) > FLOW_CONTROL_DEADBAND:
+                rpm_delta += (
+                    control_sign * flow_error / FLOW_PER_RPM
+                    * FLOW_FEEDBACK_GAIN_PER_SECOND * dt
+                )
+            self._apply_pump_rpm(self.state.pump_rpm + rpm_delta)
             self.var_flow_control_status.set(
                 f"Flow control: {new_ramped:.2f} → {self.state.target_flow:.2f} uL/min"
             )
+            return
 
-        if at_target and abs(self.state.target_flow) <= FLOW_CONTROL_DEADBAND and self.state.pump_rpm <= 0.01:
+        if abs(self.state.target_flow) <= FLOW_CONTROL_DEADBAND:
+            self._apply_pump_rpm(0.0)
             self.state.pump.stop()
             self.state.pump_running = False
             self._set_pump_status("Pump: Standby")
             self.disable_flow_control("Zero-flow target reached")
+            return
+
+        if not self.state.flow_hold_mode:
+            # Apply only the final ramp increment and freeze this RPM while a
+            # complete 10-second measurement window is collected.
+            ramp_delta = new_ramped - old_ramped
+            calibrated_rpm = self._calibrated_target_rpm()
+            minimum_handoff_rpm = calibrated_rpm * (
+                1.0 - FLOW_MAINTENANCE_MAX_CORRECTION_FRACTION
+            )
+            maximum_handoff_rpm = calibrated_rpm * (
+                1.0 + FLOW_MAINTENANCE_MAX_CORRECTION_FRACTION
+            )
+            handoff_rpm = self.state.pump_rpm + control_sign * ramp_delta / FLOW_PER_RPM
+            handoff_rpm = max(minimum_handoff_rpm, min(maximum_handoff_rpm, handoff_rpm))
+            self._apply_pump_rpm(handoff_rpm)
+            self.state.flow_hold_mode = True
+            self.state.flow_hold_window_ready = False
+            self.state.flow_settling_started_monotonic = now
+            self.state.average_flow_history.clear()
+            self.state.average_flow_history.append((now, latest_average))
+            self.state.flow_control_last_adjust_monotonic = now
+            self.state.flow_integral_rpm = 0.0
+            self.state.flow_last_error = 0.0
+            self.log(
+                f"Flow target reached; holding RPM for a full "
+                f"{FLOW_HOLD_AVERAGE_WINDOW_S:.0f}-second settling window."
+            )
+            self.var_flow_control_status.set(
+                f"Flow control: Settling 0/{FLOW_HOLD_AVERAGE_WINDOW_S:.0f}s"
+            )
+            return
+
+        average = self._moving_average_flow(now)
+        if average is None:
+            average = latest_average
+
+        if not self.state.flow_hold_window_ready:
+            settling_elapsed = now - self.state.flow_settling_started_monotonic
+            self.var_flow_control_status.set(
+                f"Flow control: Settling {min(settling_elapsed, FLOW_HOLD_AVERAGE_WINDOW_S):.1f}/"
+                f"{FLOW_HOLD_AVERAGE_WINDOW_S:.0f}s (avg {average:.2f})"
+            )
+            if settling_elapsed < FLOW_HOLD_AVERAGE_WINDOW_S:
+                return
+            self.state.flow_hold_window_ready = True
+            self.log("Settling window complete; bounded PI maintenance control enabled.")
+
+        seconds_since_adjustment = now - self.state.flow_control_last_adjust_monotonic
+        if seconds_since_adjustment < FLOW_HOLD_CONTROL_INTERVAL_S:
+            return
+        correction_dt = min(2.0, seconds_since_adjustment)
+        self.state.flow_control_last_adjust_monotonic = now
+
+        calibrated_rpm = self._calibrated_target_rpm()
+        directional_error = control_sign * (self.state.target_flow - average)
+        if abs(directional_error) <= FLOW_MAINTENANCE_DEADBAND:
+            self.state.flow_last_error = directional_error
+            self.var_flow_control_status.set(
+                f"Flow control: Stable at {average:.2f} uL/min — {self.state.pump_rpm:.2f} RPM"
+            )
+            self.log(
+                f"Flow control update: target={self.state.target_flow:.2f}, avg10s={average:.2f}, "
+                f"error={directional_error:.2f}, baseRPM={calibrated_rpm:.2f}, "
+                f"P=0.000, I={self.state.flow_integral_rpm:.3f}, RPM={self.state.pump_rpm:.2f}, "
+                f"active={active_count}, contributing={contributing_count}, state=deadband"
+            )
+            return
+
+        if self.state.flow_last_error * directional_error < 0:
+            self.state.flow_integral_rpm *= 0.5
+
+        correction_limit = calibrated_rpm * FLOW_MAINTENANCE_MAX_CORRECTION_FRACTION
+        proportional_rpm = FLOW_MAINTENANCE_KP * directional_error
+        candidate_integral = self.state.flow_integral_rpm + (
+            FLOW_MAINTENANCE_KI * directional_error * correction_dt
+        )
+        candidate_integral = max(-correction_limit, min(correction_limit, candidate_integral))
+        raw_correction = proportional_rpm + candidate_integral
+
+        saturated_high = raw_correction > correction_limit and directional_error > 0
+        saturated_low = raw_correction < -correction_limit and directional_error < 0
+        if not (saturated_high or saturated_low):
+            self.state.flow_integral_rpm = candidate_integral
+
+        correction_rpm = proportional_rpm + self.state.flow_integral_rpm
+        correction_rpm = max(-correction_limit, min(correction_limit, correction_rpm))
+        desired_rpm = calibrated_rpm + correction_rpm
+        desired_rpm = max(
+            calibrated_rpm * (1.0 - FLOW_MAINTENANCE_MAX_CORRECTION_FRACTION),
+            min(
+                calibrated_rpm * (1.0 + FLOW_MAINTENANCE_MAX_CORRECTION_FRACTION),
+                desired_rpm,
+            ),
+        )
+        desired_rpm = max(0.0, min(MAX_PUMP_RPM, desired_rpm))
+
+        max_rpm_change = FLOW_MAINTENANCE_RPM_SLEW_PER_S * correction_dt
+        requested_change = desired_rpm - self.state.pump_rpm
+        rpm_change = max(-max_rpm_change, min(max_rpm_change, requested_change))
+        self._apply_pump_rpm(self.state.pump_rpm + rpm_change)
+        self.state.flow_last_error = directional_error
+
+        self.var_flow_control_status.set(
+            f"Flow control: Maintaining {self.state.target_flow:.2f}; "
+            f"10 s avg {average:.2f}; {self.state.pump_rpm:.2f} RPM"
+        )
+        self.log(
+            f"Flow control update: target={self.state.target_flow:.2f}, avg10s={average:.2f}, "
+            f"error={directional_error:.2f}, baseRPM={calibrated_rpm:.2f}, "
+            f"P={proportional_rpm:.3f}, I={self.state.flow_integral_rpm:.3f}, "
+            f"RPM={self.state.pump_rpm:.2f}, active={active_count}, "
+            f"contributing={contributing_count}, state=PI"
+        )
 
     def toggle_recording(self):
         if not self.state.recording:
@@ -684,6 +850,7 @@ class BioreactorApp(tk.Tk):
             var.set("— uL/min")
         self.var_temp.set("— °C")
         self.var_average_flow.set("— uL/min")
+        self.state.latest_active_flows = []
         self.state.latest_valid_flows = []
         self.state.latest_flow_monotonic = 0.0
         self.state.average_flow = None
@@ -712,7 +879,15 @@ class BioreactorApp(tk.Tk):
 
     @staticmethod
     def _active_flow_values(flows, flow_count: int) -> List[float]:
-        """Return finite sensor values outside the configured ±1 uL/min exclusion band."""
+        """Return every finite reading; NaN slots represent undetected sensors."""
+        return [
+            float(flow) for flow in flows[:flow_count]
+            if isinstance(flow, (int, float)) and math.isfinite(flow)
+        ]
+
+    @staticmethod
+    def _contributing_flow_values(flows, flow_count: int) -> List[float]:
+        """Return finite readings outside the configured ±1 uL/min exclusion band."""
         return [
             float(flow) for flow in flows[:flow_count]
             if (
@@ -865,11 +1040,21 @@ class BioreactorApp(tk.Tk):
                     temp_val = msg.get("temp", None)
                     record_payload = {"ts": ts_iso}
 
-                    valid_flows = self._active_flow_values(flows, self.flow_count)
+                    active_flows = self._active_flow_values(flows, self.flow_count)
+                    valid_flows = self._contributing_flow_values(flows, self.flow_count)
+                    self.state.latest_active_flows = active_flows
                     self.state.latest_valid_flows = valid_flows
                     self.state.latest_flow_monotonic = sample_monotonic
                     if valid_flows:
                         average_flow = sum(valid_flows) / len(valid_flows)
+                    elif active_flows:
+                        # Connected sensors inside the ±1 uL/min exclusion band
+                        # indicate zero flow, not missing sensors.
+                        average_flow = 0.0
+                    else:
+                        average_flow = None
+
+                    if average_flow is not None:
                         self.state.average_flow = average_flow
                         self.state.average_flow_history.append((sample_monotonic, average_flow))
                         moving_average = self._moving_average_flow(sample_monotonic)
