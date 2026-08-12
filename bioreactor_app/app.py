@@ -758,12 +758,6 @@ class BioreactorApp(tk.Tk):
             self.var_flow_control_status.set(
                 f"Flow control: Stable at {average:.2f} uL/min — {self.state.pump_rpm:.2f} RPM"
             )
-            self.log(
-                f"Flow control update: target={self.state.target_flow:.2f}, avg10s={average:.2f}, "
-                f"error={directional_error:.2f}, baseRPM={calibrated_rpm:.2f}, "
-                f"P=0.000, I={self.state.flow_integral_rpm:.3f}, RPM={self.state.pump_rpm:.2f}, "
-                f"active={active_count}, contributing={contributing_count}, state=deadband"
-            )
             return
 
         if self.state.flow_last_error * directional_error < 0:
