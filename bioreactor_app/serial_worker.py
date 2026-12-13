@@ -57,7 +57,7 @@ class SerialWorker(threading.Thread):
                             pressures = values[self.flow_count:self.flow_count + self.pressure_count]
                             temp_val = values[expected] if len(values) > expected else None
                             self.q.put({
-                                "type": "window",
+                                "type": "window", "received": time.monotonic(),
                                 "flows": flows,
                                 "pressures": pressures,
                                 "temp": temp_val,
