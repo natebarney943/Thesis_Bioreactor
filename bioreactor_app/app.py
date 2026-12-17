@@ -120,7 +120,7 @@ class BioreactorApp(tk.Tk):
         # Ports row
         top = ttk.Frame(self); top.pack(side=tk.TOP, fill=tk.X, padx=8, pady=6)
         ttk.Label(top, text="Arduino Port:").grid(row=0, column=0, sticky=tk.W, padx=4)
-        self.arduino_combo = ttk.Combobox(top, state="readonly", width=22, values=[])
+        self.arduino_combo = ttk.Combobox(top, state="readonly", width=40, values=[])
         self.arduino_combo.grid(row=0, column=1, sticky=tk.W, padx=4)
         self.var_arduino_status = tk.StringVar(value="Connect")
         self.btn_arduino_connection = ttk.Button(
@@ -134,7 +134,7 @@ class BioreactorApp(tk.Tk):
         ttk.Button(top, text="Refresh Ports", command=self.refresh_ports).grid(row=0, column=4, sticky=tk.W, padx=4)
 
         ttk.Label(top, text="Pump Port:").grid(row=1, column=0, sticky=tk.W, padx=4, pady=(4,0))
-        self.pump_combo = ttk.Combobox(top, state="readonly", width=22, values=[])
+        self.pump_combo = ttk.Combobox(top, state="readonly", width=40, values=[])
         self.pump_combo.grid(row=1, column=1, sticky=tk.W, padx=4, pady=(4,0))
         self.var_pump_status = tk.StringVar(value="Connect")
         self.btn_pump_connection = ttk.Button(
@@ -295,19 +295,29 @@ class BioreactorApp(tk.Tk):
 
     def refresh_ports(self):
         ports = list_serial_ports()
-        values = [p.device for p in ports]
+        values = [f"{p.device} - {p.description}" for p in ports]
+        devices = [p.device for p in ports]
         self.arduino_combo["values"] = values
         self.pump_combo["values"] = values
-        ard_saved = self.cfg.get("arduino_port"); pump_saved = self.cfg.get("pump_port")
-        if ard_saved in values: self.arduino_combo.set(ard_saved)
-        elif values: self.arduino_combo.current(0)
-        if pump_saved in values: self.pump_combo.set(pump_saved)
-        elif values: self.pump_combo.current(0)
+        ard_saved = self.cfg.get("arduino_port")
+        pump_saved = self.cfg.get("pump_port")
+        if ard_saved in devices:
+            self.arduino_combo.current(devices.index(ard_saved))
+        elif values:
+            self.arduino_combo.current(0)
+        else:
+            self.arduino_combo.set("")
+        if pump_saved in devices:
+            self.pump_combo.current(devices.index(pump_saved))
+        elif values:
+            self.pump_combo.current(0)
+        else:
+            self.pump_combo.set("")
 
     def connect_arduino(self):
         if serial is None:
             messagebox.showerror("Error", "pyserial not installed. Run: pip install pyserial"); return
-        port = self.arduino_combo.get().strip()
+        port = self.arduino_combo.get().split(" - ", 1)[0].strip()
         if not port: messagebox.showwarning("Select Port", "Please select an Arduino COM port."); return
         try:
             if self.state.arduino_ser or (self.state.worker and self.state.worker.is_alive()):
@@ -361,7 +371,7 @@ class BioreactorApp(tk.Tk):
     def connect_pump(self):
         if serial is None:
             messagebox.showerror("Error", "pyserial not installed. Run: pip install pyserial"); return
-        port = self.pump_combo.get().strip()
+        port = self.pump_combo.get().split(" - ", 1)[0].strip()
         if not port: messagebox.showwarning("Select Port", "Please select a Pump COM port."); return
         try:
             if self.state.pump_ser:
